@@ -1,0 +1,6 @@
+# web-studio · 工作区列表（左侧「工作区」栏可切换；current 为当前生效工作区）
+# path 为绝对路径；切换/新增工作区由前端工作区栏或「文件 → 打开文件夹为工作区…」完成
+current: "PATH/TO/CURRENT"
+workspaces:
+  - name: "workspace"
+    path: "workspace"

@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>web-studio</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2323a9f2' d='M17 2v4h-2V4H9v16h6v-2h2v4H7V2z'/%3E%3Cpath fill='%2323a9f2' d='M20.5 12l-3.5 4 1.4 1.4L18 15.6V18h-2v-6h2v2.4l.4-1.8z'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<!-- 标题栏 -->
+<div class="titlebar">
+  <div class="titlebar-icon">
+    <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#23a9f2" d="M17 2v4h-2V4H9v16h6v-2h2v4H7V2z"/><path fill="#23a9f2" d="M20.5 12l-3.5 4 1.4 1.4L18 15.6V18h-2v-6h2v2.4l.4-1.8z"/></svg>
+  </div>
+  <div class="menubar">
+    <div class="menu" data-menu="file">文件<div class="menu-dropdown" id="menu-file">
+      <div class="menu-item" data-act="newfile">新建文件<span class="key">Ctrl+N</span></div>
+      <div class="menu-item" data-act="newfolder">新建文件夹</div>
+      <div class="menu-item" data-act="open-workspace">打开文件夹为工作区…</div>
+      <div class="menu-item" data-act="close-workspace">关闭工作区</div>
+      <div class="menu-sep"></div>
+      <div class="menu-item" data-act="save">保存<span class="key">Ctrl+S</span></div>
+      <div class="menu-item" data-act="saveall">全部保存<span class="key">Ctrl+K S</span></div>
+      <div class="menu-sep"></div>
+      <div class="menu-item" data-act="closetab">关闭编辑器<span class="key">Ctrl+W</span></div>
+    </div></div>
+    <div class="menu" data-menu="edit">编辑<div class="menu-dropdown">
+      <div class="menu-item" data-act="undo">撤销<span class="key">Ctrl+Z</span></div>
+      <div class="menu-item" data-act="redo">重做<span class="key">Ctrl+Y</span></div>
+    </div></div>
+    <div class="menu" data-menu="view">查看<div class="menu-dropdown">
+      <div class="menu-item" data-act="toggle-sidebar">切换左侧栏<span class="key">Ctrl+B</span></div>
+      <div class="menu-item" data-act="toggle-right">切换右侧栏<span class="key">Ctrl+Alt+B</span></div>
+      <div class="menu-item" data-act="toggle-panel">切换底部面板<span class="key">Ctrl+J</span></div>
+      <div class="menu-sep"></div>
+      <div class="menu-item" data-act="layout-15-45-40">页面布局 左 15% · 中 45% · 右 40%</div>
+      <div class="menu-item" data-act="layout-30-35-35">页面布局 左 30% · 中 35% · 右 35%</div>
+    </div></div>
+    <div class="menu" data-menu="run">运行<div class="menu-dropdown">
+      <div class="menu-item" data-act="runfile">运行当前文件<span class="key">Ctrl+F5</span></div>
+      <div class="menu-item" data-act="rescan">重新扫描运行环境</div>
+    </div></div>
+    <div class="menu" data-menu="help">帮助<div class="menu-dropdown">
+      <div class="menu-item" data-act="shortcuts">快捷键列表</div>
+      <div class="menu-item" data-act="about">关于 web-studio</div>
+      <div class="menu-sep"></div>
+      <div class="menu-item" data-act="stop">停止本地服务</div>
+    </div></div>
+  </div>
+  <div class="titlebar-center" id="title-text">web-studio — 工作台</div>
+</div>
+
+<!-- 主体 -->
+<div class="main-area">
+
+  <!-- 活动栏 -->
+  <div class="activitybar" id="activitybar">
+    <button class="act-btn hidden" data-view="course" title="课程章节（培训演示项目）">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M5 3h4a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H5V3zm14 0h-4a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h5V3z"/></svg>
+    </button>
+    <button class="act-btn active" data-view="explorer" title="资源管理器 (Ctrl+Shift+E)">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm0 2.5L18.5 9H14V4.5zM8 12h8v2H8v-2zm0 4h8v2H8v-2z"/></svg>
+    </button>
+    <button class="act-btn" data-view="search" title="搜索">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2zm0 2a6 6 0 1 1 0 12A6 6 0 0 0 10 4z"/></svg>
+    </button>
+    <button class="act-btn" data-view="scm" title="源代码管理">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5zm0 2a3 3 0 0 1 3 3v3H9V7a3 3 0 0 1 3-3z"/></svg>
+    </button>
+    <button class="act-btn" data-view="run" title="运行和调试">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7L8 5z"/></svg>
+    </button>
+    <button class="act-btn" data-view="ext" title="扩展">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h7v2H6v5h2v2H4V4zm14 0h2v9h-2V4zM9 11h6v2H9v-2zM13 6h6v2h-6V6zm-9 9h7v2H4v-2zm11 0h2v5h-2v-5z"/></svg>
+    </button>
+    <button class="act-btn" data-view="tabshost" title="标签页（承接从其他区域移来的页面）">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 5h18v2H3V5zm0 6h18v2H3v-2zm0 6h12v2H3v-2z"/></svg>
+    </button>
+    <button class="act-btn" data-view="session" title="会话（LLM 分支对话）">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm1 4v2h14V8H5zm0 4v2h9v-2H5z"/></svg>
+    </button>
+    <div class="act-spacer"></div>
+    <button class="act-btn" data-view="settings" title="管理">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13c0-.3.1-.7.1-1s0-.7-.1-1l2.1-1.6-2-3.5-2.5 1a7 7 0 0 0-1.7-1L15 4h-4l-.4 2.9c-.6.2-1.2.6-1.7 1l-2.5-1-2 3.5L6.5 11c0 .3-.1.7-.1 1s0 .7.1 1l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.8 1.7 1L11 20h4l.4-2.9c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+    </button>
+  </div>
+
+  <!-- 侧边栏 -->
+  <div class="sash sash-left" id="sash-left" title="拖拽调整宽度（双击还原）"></div>
+  <div class="sidebar" id="sidebar">
+    <button class="bar-close left" id="close-sidebar" title="折叠左侧栏（Ctrl+B 恢复）">×</button>
+    <div class="ws-bar" id="ws-bar">
+      <span class="ws-label" title="当前工作区（文件读写均限定在该目录内）">◱ 工作区</span>
+      <select id="ws-select" title="选择切换工作区"></select>
+      <button type="button" class="icon-btn" id="ws-add-btn" title="浏览本机文件夹，设为工作区（系统选择框）">＋</button>
+      <button type="button" class="icon-btn" id="ws-close-btn" title="关闭当前工作区（仅从列表移除，不删磁盘文件）">－</button>
+    </div>
+    <div class="side-view" id="view-explorer">
+      <div class="side-header">
+        <span>资源管理器</span>
+        <span class="side-actions">
+          <button class="icon-btn" data-act="newfile" title="新建文件">＋</button>
+          <button class="icon-btn" data-act="newfolder" title="新建文件夹">⊞</button>
+          <button class="icon-btn" data-act="refresh" title="刷新">↻</button>
+          <button class="icon-btn" data-act="collapse" title="全部收起">≡</button>
+          <button class="icon-btn" data-move-btn="explorer" title="移动此页面到其他区域">⋯</button>
+        </span>
+      </div>
+      <div class="side-section-title" id="workspace-title">WEB-STUDIO — WORKSPACE</div>
+      <div class="tree" id="tree"></div>
+      <div class="side-info" id="tree-tip">提示：右键文件可重命名 / 删除（删除进回收站）</div>
+    </div>
+    <div class="side-view hidden" id="view-course">
+      <div class="side-header">
+        <span id="course-title">课程章节</span>
+        <span class="side-actions">
+          <button class="icon-btn" data-act="course-refresh" title="刷新章节与代码库">↻</button>
+          <button class="icon-btn" data-move-btn="course" title="移动此页面到其他区域">⋯</button>
+        </span>
+      </div>
+      <div class="course-scroll">
+        <div class="course-name" id="course-name">培训演示项目</div>
+        <div class="course-desc" id="course-desc"></div>
+        <div class="side-section-title">章节（点击跳转渲染页面）</div>
+        <div id="course-list"></div>
+        <div class="side-section-title">代码库</div>
+        <div class="tree course-lib" id="course-lib"></div>
+        <div class="side-info">章节 = 网页讲义 + 沙盒代码；▶ 在沙盒 shell 中运行本章代码</div>
+      </div>
+    </div>
+    <div class="side-view hidden" id="view-search">
+      <div class="side-header">
+        <span>搜索</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="search" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad">
+        <input type="text" id="search-input" placeholder="按文件名搜索…">
+        <div class="search-results" id="search-results"></div>
+      </div>
+    </div>
+    <div class="side-view hidden" id="view-scm">
+      <div class="side-header">
+        <span>源代码管理</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="scm" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad placeholder-msg">未检测到 git 仓库<br><span>当前版本为纯本地工作台</span></div>
+    </div>
+    <div class="side-view hidden" id="view-run">
+      <div class="side-header">
+        <span>运行和调试</span>
+        <span class="side-actions">
+          <button class="icon-btn" data-act="rescan" title="按 PATH 重新扫描本机环境">↻</button>
+          <button class="icon-btn" data-move-btn="run" title="移动此页面到其他区域">⋯</button>
+        </span>
+      </div>
+      <div class="run-panel">
+        <div class="run-controls">
+          <button class="run-btn" id="btn-run-file" title="运行当前编辑器文件（Ctrl+F5）">▶ 运行文件</button>
+          <select id="runtime-select" title="选择本机运行环境"></select>
+        </div>
+        <div class="run-meta" id="run-meta">环境扫描中…</div>
+        <div class="side-section-title">本机运行环境</div>
+        <div class="run-list" id="run-list"></div>
+        <div class="side-info">环境清单持久化于 <code>config/runtime.yml</code>，由服务启动时按 PATH 自动扫描生成</div>
+      </div>
+    </div>
+    <div class="side-view hidden" id="view-ext">
+      <div class="side-header">
+        <span>扩展</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="ext" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad placeholder-msg">扩展市场规划中<br><span>当前为零依赖单页应用</span></div>
+    </div>
+    <div class="side-view hidden" id="view-settings">
+      <div class="side-header">
+        <span>管理</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="settings" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad placeholder-msg">设置项规划中<br><span>深浅色切换等留待下个版本</span></div>
+    </div>
+    <div class="side-view hidden" id="view-tabshost">
+      <div class="side-header">
+        <span>标签页</span>
+        <span class="side-actions"><button class="icon-btn" data-tabshost-home title="各页面回到默认位置">⌂</button></span>
+      </div>
+      <div class="tabs-host-tabs" id="tabs-host-tabs"></div>
+      <div class="tabs-host-body" id="tabs-host-body">
+        <div class="tabs-host-empty" id="tabs-host-empty">没有从其他区域移来的页面。<br><br>在任意页面的 ⋯ 菜单里选「移到左侧栏」，或把主页面 / 右侧栏 / 底部面板的页面移动过来，都会在这里以标签排列。</div>
+      </div>
+    </div>
+    <div class="side-view hidden" id="view-session">
+      <div class="side-header">
+        <span>会话</span>
+        <span class="side-actions">
+          <button class="icon-btn" id="sess-llm-btn" title="LLM 设置（端点 / 模型 / 密钥）">⚙</button>
+          <button class="icon-btn" id="sess-new-btn" title="新建会话">＋</button>
+          <button class="icon-btn" data-move-btn="session" title="移动此页面到其他区域">⋯</button>
+        </span>
+      </div>
+      <div class="sess-top">
+        <select id="sess-select" title="切换会话"></select>
+      </div>
+      <div class="sess-empty hidden" id="tree-empty">暂无消息。<br>在下方输入框向 LLM 提问，<br>思路图会纵向画出全部分支；<br>点击节点弹出内容提示（淡入淡出），<br>框内可切换分支，节点右上⑂可从任意节点分叉。</div>
+      <div class="sess-tree" id="sess-tree"><div class="sess-node-pop" id="sess-node-pop"></div></div>
+      <div class="sess-input-zone">
+        <div class="sess-fork-tip hidden" id="sess-fork-tip"><span id="sess-fork-text"></span><button type="button" id="sess-fork-cancel" title="取消分叉">×</button></div>
+        <textarea id="sess-input" rows="6" placeholder="输入消息，Enter 发送（Shift+Enter 换行）"></textarea>
+        <div class="sess-input-bar">
+          <span class="sess-send-target" id="sess-target-tip">接续当前对话</span>
+          <button class="run-btn" id="sess-send-btn" title="发送给 LLM">▶ 发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑器区 -->
+  <div class="editor-area" id="editor-area">
+    <div class="tabbar" id="tabbar">
+      <div class="tabs" id="tabs"></div>
+    </div>
+    <div class="breadcrumb" id="breadcrumb"></div>
+    <div class="editor-body" id="editor-body">
+      <div class="editor-empty" id="editor-empty">
+        <div class="empty-logo">
+          <svg width="96" height="96" viewBox="0 0 24 24"><path fill="#23a9f2" opacity=".9" d="M17 2v4h-2V4H9v16h6v-2h2v4H7V2z"/><path fill="#23a9f2" opacity=".6" d="M20.5 12l-3.5 4 1.4 1.4L18 15.6V18h-2v-6h2v2.4l.4-1.8z"/></svg>
+        </div>
+        <h1>web-studio</h1>
+        <p>Visual Studio Code 风格的本地代码工作台</p>
+        <div class="empty-links">
+          <a href="javascript:void 0" data-open="workspace/welcome.md">打开欢迎页</a>
+          <a href="javascript:void 0" data-open="workspace/README.md">查看 README</a>
+          <a href="javascript:void 0" data-open="workspace/src/main.js">浏览示例代码</a>
+        </div>
+        <p class="empty-tip">快捷键：Ctrl+S 保存 · Ctrl+B 侧栏 · Ctrl+J 面板 · Ctrl+W 关闭</p>
+      </div>
+      <div class="editor-wrap hidden" id="editor-wrap">
+        <div class="pagenav hidden" id="pagenav">
+          <span class="pn-badge" id="pn-badge">只读</span>
+          <button type="button" class="icon-btn" id="pn-first" title="跳到第一页">⏮</button>
+          <button type="button" class="icon-btn" id="pn-prev" title="上一页">‹</button>
+          <span class="pn-field">第 <input type="text" id="pn-page" spellcheck="false" autocomplete="off"> / <span id="pn-pages">-</span> 页</span>
+          <button type="button" class="icon-btn" id="pn-next" title="下一页">›</button>
+          <button type="button" class="icon-btn" id="pn-last" title="跳到最后一页">⏭</button>
+          <span class="pn-gap"></span>
+          <span class="pn-field">跳到 <input type="text" id="pn-offset" spellcheck="false" autocomplete="off" title="输入偏移量后回车或点「跳转」"> / <span id="pn-total">-</span> <span id="pn-unit">字符</span></span>
+          <button type="button" class="icon-btn" id="pn-jump" title="按页码或偏移跳转（支持 0x 十六进制）">跳转</button>
+        </div>
+        <div class="editor-main" id="editor-main">
+          <div class="gutter" id="gutter">1</div>
+          <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+        </div>
+      </div>
+      <div class="page-host hidden" id="page-host"></div>
+    </div>
+  </div>
+
+  <!-- 右侧栏 -->
+  <div class="sash sash-right" id="sash-right" title="拖拽调整宽度（双击还原）"></div>
+  <div class="sidebar right" id="sidebar-right">
+    <button class="bar-close right" id="close-sidebar-right" title="折叠右侧栏（Ctrl+Alt+B 恢复）">×</button>
+    <div class="dock-tabs" id="right-dock-tabs"></div>
+    <div class="right-host" id="right-host">
+    <div class="side-view" id="view-outline">
+      <div class="side-header">
+        <span>大纲</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="outline" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad placeholder-msg">大纲视图规划中<br><span>将按函数 / 标题结构展示当前文件</span></div>
+    </div>
+    <div class="side-view hidden" id="view-minimap">
+      <div class="side-header">
+        <span>缩略图</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="minimap" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad placeholder-msg">缩略图规划中<br><span>实现后在此展示代码高倍缩略</span></div>
+    </div>
+    <div class="side-view hidden" id="view-symdiff">
+      <div class="side-header">
+        <span>对比</span>
+        <span class="side-actions"><button class="icon-btn" data-move-btn="symdiff" title="移动此页面到其他区域">⋯</button></span>
+      </div>
+      <div class="side-body pad placeholder-msg">文件对比规划中<br><span>与磁盘版本 / 其他文件比对</span></div>
+    </div>
+    <div class="side-view hidden" id="view-render">
+      <div class="side-header">
+        <span>渲染视图</span>
+        <span class="side-actions">
+          <button class="icon-btn" id="render-pick-btn" title="选择要渲染的 md / html 文件（浏览文件夹）">▤</button>
+          <button class="icon-btn" id="render-refresh-btn" title="重新读取并渲染">↻</button>
+          <button class="icon-btn" data-move-btn="render" title="移动此页面到其他区域">⋯</button>
+        </span>
+      </div>
+      <div class="render-path" id="render-path">未选择文件</div>
+      <div class="render-host">
+        <iframe id="render-frame" class="render-frame" title="渲染预览" sandbox="allow-scripts allow-popups"></iframe>
+        <div class="render-empty" id="render-empty">选择 workspace 里的 <b>.md</b> 或 <b>.html</b> 文件，<br>按浏览器页面效果渲染。</div>
+      </div>
+    </div>
+    <div class="side-view hidden" id="view-chat">
+      <div class="side-header">
+        <span>对话视图</span>
+        <span class="side-actions">
+          <button class="icon-btn" id="chat-doc-btn" title="选择 md / html 文件渲染">▤</button>
+          <button class="icon-btn" id="chat-refresh-btn" title="重新渲染当前会话">↻</button>
+          <button class="icon-btn" data-move-btn="chat" title="移动此页面到其他区域">⋯</button>
+        </span>
+      </div>
+      <div class="sess-tabs">
+        <button type="button" class="sess-tab active" data-chat-mode="talk" title="LLM 对话（当前分支）">会话</button>
+        <button type="button" class="sess-tab" data-chat-mode="doc" title="渲染 workspace 内的 md / html 文件">文档</button>
+      </div>
+      <div class="chat-path" id="chat-path">未选择会话</div>
+      <div class="sess-empty hidden" id="chat-empty">在左侧「会话」视图提问，<br>LLM 的回答会完整渲染在这里。</div>
+      <div class="chat-body" id="chat-body"></div>
+      <div class="chat-doc-body hidden" id="chat-doc-body">
+        <div class="chat-doc-bar">
+          <span id="chat-doc-path">未选择文档</span>
+          <span class="pn-gap"></span>
+          <button type="button" class="icon-btn" id="chat-doc-pick" title="重新选择文档">▤</button>
+          <button type="button" class="icon-btn" id="chat-doc-close" title="关闭文档">✕</button>
+        </div>
+        <div class="render-host">
+          <iframe id="chat-doc-frame" class="render-frame" title="文档渲染" sandbox="allow-scripts allow-popups"></iframe>
+          <div class="render-empty" id="chat-doc-empty">点「▤ 文档」选择 workspace 里的<br><b>.md</b> / <b>.html</b> 文件渲染</div>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+</div>
+
+<!-- 底部拖拽条 -->
+<div class="sash sash-bottom" id="sash-bottom" title="拖拽调整高度（双击还原；拖到底部折叠）"></div>
+
+<!-- 底部面板 -->
+<div class="panel hidden" id="panel">
+  <div class="panel-tabs">
+    <div class="tabs" id="panel-tabs-dyn"></div>
+    <span class="panel-space"></span>
+    <button class="icon-btn" id="panel-move-btn" title="移动当前页面到其他区域">⋯</button>
+    <button class="icon-btn" data-act="clear-output" title="清空输出">清空</button>
+    <button class="icon-btn" data-act="toggle-panel" title="收起面板">✕</button>
+  </div>
+</div>
+
+<!-- 状态栏 -->
+<div class="statusbar">
+  <div class="status-left">
+    <span class="status-item remote" id="st-service" title="本地服务状态">● 连接中…</span>
+    <span class="status-item">⎇ main</span>
+    <span class="status-item" title="错误与警告">⊗ 0 ⚠ 0</span>
+    <span class="status-item" id="st-filecount" title="工作区文件数"></span>
+  </div>
+  <div class="status-right">
+    <span class="status-item" id="st-cursor">行 1，列 1</span>
+    <span class="status-item">空格: 2</span>
+    <span class="status-item">UTF-8</span>
+    <span class="status-item">LF</span>
+    <span class="status-item" id="st-lang">纯文本</span>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<div class="ctxmenu hidden" id="ctxmenu"></div>
+
+<!-- 快捷键列表模态 -->
+<div class="modal-mask hidden" id="shortcut-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <span>快捷键列表</span>
+      <button class="ws-close" id="shortcut-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="shortcut-body">
+      <p class="modal-tip">列表来自 <code>config/keyshortcut.yml</code>，修改描述后刷新即生效。</p>
+      <div id="shortcut-groups"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 渲染文件选择模态 -->
+<div class="modal-mask hidden" id="picker-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <span id="picker-title">选择要渲染的文件</span>
+      <button class="ws-close" id="picker-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-tip" id="picker-tip">来自 workspace 的 <code>.md</code> / <code>.html</code> 文件（可进入任意文件夹选取）</p>
+      <div class="picker-list" id="picker-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- LLM 配置模态 -->
+<div class="modal-mask hidden" id="llm-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <span>LLM 设置</span>
+      <button class="ws-close" id="llm-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-tip">OpenAI 兼容端点。默认指向本机 Ollama（模型 llama3）；换中转/云端时填 API Key。</p>
+      <div class="llm-form">
+        <label>Base URL（到 /v1 为止）<input type="text" id="llm-base" placeholder="http://127.0.0.1:11434/v1"></label>
+        <label>API Key（本地服务可留空）<input type="password" id="llm-key" placeholder="sk-..."></label>
+        <label>模型<input type="text" id="llm-model" placeholder="llama3"></label>
+        <div class="llm-models-row">
+          <button type="button" class="run-btn" id="llm-models-btn">探测本机 Ollama 模型</button>
+          <div class="llm-models" id="llm-models"></div>
+        </div>
+      </div>
+      <div class="llm-actions">
+        <span class="llm-test-out" id="llm-test-out"></span>
+        <button class="run-btn" id="llm-test-btn">测试连通</button>
+        <button class="run-btn primary" id="llm-save-btn">保存</button>
+      </div>
+      <p class="modal-tip">配置持久化于 <code>config/llm.yml</code>；会话数据存于 <code>config/sessions/</code></p>
+    </div>
+  </div>
+</div>
+
+<!-- 页面模板区：底栏页面（JS 按 dock 状态挂载到对应区域） -->
+<div class="hidden">
+  <div class="panel-view" id="panel-output"><div class="panel-log" id="output-log"></div></div>
+  <div class="panel-view" id="panel-console"><div class="panel-log" id="console-log"></div></div>
+  <div class="panel-view" id="panel-terminal">
+    <div class="term-bar">
+      <div class="term-chips" id="term-chips"></div>
+      <span class="term-space"></span>
+      <select id="term-new-shell" title="新建终端类型">
+        <option value="cmd">cmd</option>
+        <option value="powershell">powershell</option>
+      </select>
+      <button class="icon-btn" id="term-new-btn" title="在 workspace 下新建终端">＋ 新建</button>
+      <button class="icon-btn" id="term-clear-btn" title="清屏（Ctrl+L）">清屏</button>
+      <button class="icon-btn" id="term-kill-btn" title="关闭当前终端">✕</button>
+    </div>
+    <div class="term-body">
+      <div class="term-log" id="term-log"></div>
+      <div class="term-input-row">
+        <span class="term-prompt" id="term-prompt">workspace&gt;</span>
+        <input type="text" id="term-input" spellcheck="false" autocomplete="off" placeholder="输入命令，回车执行（↑↓ 翻历史）">
+      </div>
+    </div>
+  </div>
+  <div class="panel-view" id="panel-problems"><div class="panel-log dim">未检测到问题。</div></div>
+  <!-- 培训演示项目 · 沙盒面板：左沙盒目录树 + 右沙盒执行 shell + 一键启动运行环境 -->
+  <div class="panel-view" id="panel-sandbox">
+    <div class="sandbox-bar">
+      <button class="run-btn" id="sandbox-boot-btn" title="在沙盒 shell 中执行启动命令">▶ 启动沙盒运行环境</button>
+      <button class="run-btn" id="sandbox-chapter-btn" title="运行当前章节的沙盒代码">▶ 运行本章代码</button>
+      <span class="sandbox-status" id="sandbox-status"></span>
+      <span class="term-space"></span>
+      <button class="icon-btn" id="sandbox-refresh-btn" title="刷新沙盒目录">↻</button>
+      <button class="icon-btn" id="sandbox-clear-btn" title="清屏（Ctrl+L）">清屏</button>
+      <button class="icon-btn" id="sandbox-kill-btn" title="重启沙盒 shell">⟳ 重启</button>
+    </div>
+    <div class="sandbox-body">
+      <div class="sandbox-files tree" id="sandbox-files"></div>
+      <div class="sandbox-shell term-body">
+        <div class="term-log" id="sandbox-log"></div>
+        <div class="term-input-row">
+          <span class="term-prompt" id="sandbox-prompt">sandbox&gt;</span>
+          <input type="text" id="sandbox-input" spellcheck="false" autocomplete="off" placeholder="沙盒命令，回车执行（↑↓ 翻历史）">
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

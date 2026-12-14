@@ -1,0 +1,7 @@
+# web-studio · LLM 对话配置（OpenAI 兼容协议）
+# baseUrl 填到 /v1 为止；本机 Ollama 默认即可用。改完在前端「会话视图 → ⚙」里点测试。
+baseUrl: "http://127.0.0.1:11434/v1"
+apiKey: ""
+model: "llama3"
+temperature: 0.7
+maxTokens: 2048

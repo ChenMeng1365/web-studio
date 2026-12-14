@@ -1,0 +1,10 @@
+# web-studio · 本机运行环境扫描结果
+# 服务启动时按 PATH 自动扫描生成；也可在「运行和调试」页点「重新扫描」更新。
+scanned_at: "2026/12/13 14:21:26"
+runtimes:
+  - name: node
+    label: "Node.js"
+    kind: interp
+    version: "v24.18.0"
+    path: "PATH/TO/ENVS"
+    exts: [".js", ".mjs", ".cjs"]

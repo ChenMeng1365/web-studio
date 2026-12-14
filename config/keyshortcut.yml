@@ -1,0 +1,113 @@
+# web-studio · 快捷键列表
+# 由服务首次启动时生成；修改 description / group 后，帮助 → 快捷键列表 会同步展示。
+# 键位绑定（action）在前端代码中实现，此文件同时作为配置与速查文档。
+version: "1"
+shortcuts:
+  - key: "左栏·工作区栏 / 文件菜单"
+    action: workspace_switch
+    group: "工作区"
+    description: "＋/「打开文件夹为工作区…」弹出系统文件夹选择框选定目录；文件夹右键「设为工作区」；列表持久化于 config/workspace.yml，切换后各视图状态按工作区隔离"
+  - key: "Ctrl+Alt+Up"
+    action: page_up
+    group: "页面移动"
+    description: "底部面板当前页面 → 主页面"
+  - key: "Ctrl+Alt+Down"
+    action: page_down
+    group: "页面移动"
+    description: "当前页面 → 底部面板"
+  - key: "Ctrl+Alt+Left"
+    action: page_left
+    group: "页面移动"
+    description: "当前页面向左挪：右侧栏 → 主页面，主页面 → 左侧栏"
+  - key: "Ctrl+Alt+Right"
+    action: page_right
+    group: "页面移动"
+    description: "当前页面向右挪：左侧栏 → 主页面，主页面 → 右侧栏"
+  - key: "Ctrl+`"
+    action: toggle_bottom
+    group: "面板切换"
+    description: "呼出 / 收起底部面板"
+  - key: "Alt+`"
+    action: toggle_right
+    group: "面板切换"
+    description: "呼出 / 收起右侧栏"
+  - key: "Ctrl+B"
+    action: toggle_left
+    group: "面板切换"
+    description: "呼出 / 收起左侧栏"
+  - key: "Ctrl+Alt+B"
+    action: toggle_right
+    group: "面板切换"
+    description: "呼出 / 收起右侧栏（与 Alt+` 同效）"
+  - key: "Ctrl+Alt+A"
+    action: show_session
+    group: "面板切换"
+    description: "唤起会话面板（所在区域立即显示并激活）并聚焦会话输入框"
+  - key: "Ctrl+Alt+O"
+    action: show_chat
+    group: "面板切换"
+    description: "右侧栏切换到对话视图（当前分支的对话渲染）"
+  - key: "Ctrl+Alt+P"
+    action: focus_editor
+    group: "面板切换"
+    description: "聚焦切换到主页面编辑区"
+  - key: "Ctrl+Alt+C"
+    action: focus_bottom
+    group: "面板切换"
+    description: "切换到底部面板当前开启的标签页；若为终端则聚焦命令输入行"
+  - key: "Ctrl+J"
+    action: toggle_bottom
+    group: "面板切换"
+    description: "呼出 / 收起底部面板（与 Ctrl+` 同效）"
+  - key: "Ctrl+S"
+    action: save
+    group: "文件与编辑"
+    description: "保存当前文件"
+  - key: "Ctrl+Shift+S"
+    action: save_all
+    group: "文件与编辑"
+    description: "全部保存"
+  - key: "Ctrl+N"
+    action: new_file
+    group: "文件与编辑"
+    description: "新建文件"
+  - key: "Ctrl+W"
+    action: close_tab
+    group: "文件与编辑"
+    description: "关闭当前标签页"
+  - key: "Ctrl+Q"
+    action: close_tab
+    group: "文件与编辑"
+    description: "关闭当前打开的文件（与 Ctrl+W 同效）"
+  - key: "Enter（分页导航条内）"
+    action: page_jump
+    group: "大文件导航"
+    description: "按页码或偏移跳转；大文本每页 4096 字符，二进制 HEX 每页 4096 个十六进制字符（每行 64 个，支持 0x）"
+  - key: "Ctrl+F5"
+    action: run_file
+    group: "文件与编辑"
+    description: "运行当前文件"
+  - key: "Enter（会话输入框内）"
+    action: chat_send
+    group: "LLM 对话"
+    description: "发送消息给 LLM（Shift+Enter 换行）；思路图中点任意节点右上「⑂」可从该节点开新分支"
+  - key: "Ctrl+Alt+I（编辑器内选中文字）"
+    action: ask_selection
+    group: "LLM 对话"
+    description: "把编辑器中选中的文字直接发送到会话视图提问（自动唤起会话视图，已有草稿则追加）；无选区时提示"
+  - key: "Delete（树中选中文件时）"
+    action: delete_file
+    group: "文件与编辑"
+    description: "删除当前选中的文件（移入回收站，可还原）；焦点在编辑器/输入框时不触发"
+  - key: "鼠标右键（文件夹）"
+    action: open_in_explorer
+    group: "文件与编辑"
+    description: "「以文件夹打开」：用系统资源管理器打开该文件夹"
+  - key: "Ctrl+L（终端内）"
+    action: term_clear
+    group: "终端"
+    description: "终端清屏"
+  - key: "上 / 下（终端内）"
+    action: term_history
+    group: "终端"
+    description: "翻历史命令"
