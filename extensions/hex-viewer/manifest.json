@@ -1,0 +1,9 @@
+{
+  "id": "hex-viewer",
+  "name": "二进制查看器（HEX 分页）",
+  "version": "0.1.0",
+  "engine": ">=0.2",
+  "description": "二进制/未知文件按 HEX 只读分页查看：每页 4096 字节、每行 32 字节，行号区显示字节地址，支持 0x 十六进制寻址跳转。",
+  "entry": { "client": "main.js", "style": "style.css" },
+  "claims": ["hex-file", "bin-local"]
+}

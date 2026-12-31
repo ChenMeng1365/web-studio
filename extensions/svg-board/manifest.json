@@ -1,0 +1,14 @@
+{
+  "id": "svg-board",
+  "name": "矢量画板（draw.io 内核）",
+  "version": "0.1.0",
+  "engine": ">=0.2",
+  "description": "打开 .svg / .drawio 进入画板编辑（draw.io 内嵌 webapp，离线可用）；保存为标准 .svg（内嵌模型可再编辑）。",
+  "entry": { "client": "main.js", "style": "style.css" },
+  "claims": ["svg-file", "drawio-file"],
+  "contributes": {
+    "menus": [
+      { "menu": "menu-file", "after": "newfolder", "label": "新建矢量图…", "command": "svg.new" }
+    ]
+  }
+}

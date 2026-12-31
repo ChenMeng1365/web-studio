@@ -1,6 +1,15 @@
-config/sessions
+# ---- web-studio 本机配置与运行时数据（仓库只跟踪 config/*.template.yml 模板） ----
+config/sessions/
 config/runtime.yml
 config/workspace.yml
+config/llm.yml
+config/screencut.yml
+config/extensions.yml
+config/keyshortcut.yml
+config/studio.log
+
+# 本地测试用桌面版（cargo build --release 后复制到根目录；正式发布走 Release 附件）
+/studio.exe
 
 # Logs
 logs
@@ -159,3 +168,8 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Rust / Cargo（studio-rs 构建产物与备份）
+target/
+**/*.rs.bk
+*.pdb

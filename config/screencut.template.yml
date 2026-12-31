@@ -1,0 +1,24 @@
+# web-studio · 截图配置（Snipaste 式全屏截图，服务在线期间全局生效）
+#
+# 触发：按下 hotkey 冻结全屏 → 拖动鼠标框选区域（松开进入确认态，可标注后保存/复制）；Esc / 右键取消。
+#
+# enabled   : true / false，是否启用截图功能
+# hotkey    : 全局热键，修饰键 ctrl/alt/shift/win 用「+」连接，尾键支持 F1-F24、A-Z、0-9
+# cachePath : 截图缓存位图保存路径（每次截图覆盖写入最近一次结果）
+#             相对路径基于 web-studio 根目录；给到目录时自动命名为 last.bmp；
+#             扩展名 .bmp / .png 决定缓存格式
+# clipboard : true = 截图完成后把选中区域放入系统剪贴板（askAfterSnip: false 时生效）
+# savePath  : 指定保存文件路径（每次覆盖），如 "E:/shots/latest.png"；留空则不另存（askAfterSnip: false 时生效）
+# askAfterSnip : true = 框选后进入确认态：工具面板（方框/圆角框/圆框/直线/虚线/波浪线/单双向箭头/打码/文本/符号/撤销/清空）；
+#                属性行可调颜色/线宽/打码块大小/字号；操作行（另存为…/复制到剪贴板/取消）；
+#                快捷键：Enter = 复制，S = 另存为，Ctrl+Z = 撤销标注，Esc = 取消；false = 松开即按 clipboard/savePath 自动处理
+#
+# 所有改动即时生效；hotkey 变更在下一次截图时自动重注册，无需重启服务。
+
+version: "1"
+enabled: true
+hotkey: "ctrl+f1"
+cachePath: ".temp/screencut/last.bmp"
+clipboard: true
+savePath: ""
+askAfterSnip: true

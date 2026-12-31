@@ -1,0 +1,9 @@
+{
+  "id": "_template",
+  "name": "扩展开发模板（复制本目录为起点）",
+  "version": "0.1.0",
+  "engine": ">=0.2",
+  "description": "复制本目录并改名（目录名 = id）；manifest.json 的 id 必须与目录一致。删除本目录不影响任何功能。",
+  "entry": { "client": "main.js", "style": "style.css" },
+  "claims": []
+}

@@ -21,6 +21,7 @@
     mainMode: 'file',      // 主区显示文件编辑器还是页面
     manifest: null,        // 培训演示项目清单（工作区根 manifest.json，kind=training-demo）
     chapter: '',           // 当前章节 id（培训模式）
+    git: { info: null, changes: {}, dirStatus: {}, loaded: false, log: [], logSkip: 0, logHasMore: false, logLoading: false },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -70,34 +71,94 @@
   function extOf(name) { const m = /\.([^.]+)$/i.exec(name); return m ? m[1].toLowerCase() : ''; }
   function langOf(name) {
     const e = extOf(name);
-    const map = { js: 'JavaScript', mjs: 'JavaScript', ts: 'TypeScript', json: 'JSON', html: 'HTML', css: 'CSS', md: 'Markdown', rb: 'Ruby', py: 'Python', rs: 'Rust', go: 'Go', sol: 'Solidity', sh: 'Shell', yml: 'YAML', yaml: 'YAML', toml: 'TOML', txt: '纯文本', ini: 'INI' };
+    const map = { js: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript', ts: 'TypeScript', json: 'JSON', html: 'HTML', htm: 'HTML', css: 'CSS', md: 'Markdown', rb: 'Ruby', py: 'Python', rs: 'Rust', go: 'Go', java: 'Java', c: 'C', h: 'C/C++', cpp: 'C++', hpp: 'C++', cc: 'C++', cxx: 'C++', erl: 'Erlang', hrl: 'Erlang', lua: 'Lua', sol: 'Solidity', sh: 'Shell', bash: 'Shell', cmd: '批处理', bat: '批处理', ps1: 'PowerShell', yml: 'YAML', yaml: 'YAML', toml: 'TOML', ini: 'INI', sql: 'SQL', pl: 'Perl', pm: 'Perl', php: 'PHP', env: '环境变量', log: '日志', txt: '纯文本' };
     return map[e] || '纯文本';
+  }
+
+  /** 文本文件编码标签（非 UTF-8 时在状态栏追加显示，便于确认回存编码）。 */
+  const ENC_LABEL = { 'utf8-bom': 'UTF-8 BOM', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', gbk: 'GBK', latin1: 'Latin-1' };
+  function encSuffix(t) {
+    const l = t && t.encoding && ENC_LABEL[t.encoding];
+    return l ? ' · ' + l : '';
   }
 
   /* ---------------- 树 ---------------- */
 
-  function countFiles(nodes) {
+  /** 懒加载树：已加载条目计数（含目录）。 */
+  function countLoaded(nodes) {
     let n = 0;
-    (nodes || []).forEach((x) => { if (x.dir) n += countFiles(x.children); else n++; });
+    (nodes || []).forEach((x) => { n++; if (x.dir && x.children) n += countLoaded(x.children); });
     return n;
+  }
+
+  /* ---------------- Git 异动配色 ---------------- */
+
+  const GIT_LABEL = { added: '新增', modified: '修改', deleted: '删除', renamed: '重命名', unmerged: '冲突' };
+  const GIT_LETTER = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', unmerged: 'U' };
+  const GIT_RANK = { deleted: 3, unmerged: 2, modified: 2, renamed: 2, added: 1 };
+
+  /** 文件夹聚合色：后代任一变更 → 按 删除>修改/冲突>新增 优先级。 */
+  function computeDirStatus(changes) {
+    const dirs = {};
+    for (const p in changes) {
+      const s = changes[p];
+      const parts = p.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const d = parts.slice(0, i).join('/');
+        if ((GIT_RANK[s] || 0) > (GIT_RANK[dirs[d]] || 0)) dirs[d] = s;
+      }
+    }
+    return dirs;
   }
 
   function renderTree() {
     const box = $('tree');
+    const sc = box.scrollTop;
     box.textContent = '';
-    buildNodes(box, state.tree, true);
-    $('st-filecount').textContent = state.fileCount + ' 个文件';
+    buildNodes(box, state.tree, true, '');
+    $('st-filecount').textContent = state.fileCount + ' 项已加载';
+    box.scrollTop = sc;
   }
 
-  function buildNodes(box, nodes, root) {
+  const dirLoading = new Set();
+  /** 懒加载：展开目录时拉取下一层（不展开不加载）。 */
+  async function loadDir(item) {
+    if (!item || item.children || dirLoading.has(item.path)) return;
+    dirLoading.add(item.path);
+    try {
+      const data = await api('tree?path=' + encodeURIComponent(item.path));
+      item.children = data.tree;
+      state.fileCount = countLoaded(state.tree);
+      renderTree();
+    } catch (e) {
+      log('加载目录失败 ' + item.path + '：' + e.message, true);
+    } finally {
+      dirLoading.delete(item.path);
+    }
+  }
+
+  function buildNodes(box, nodes, root, parentPath) {
     const wrap = document.createElement('div');
     wrap.className = 'children';
-    (nodes || []).forEach((item) => {
+    const list = (nodes || []).slice();
+    // 注入 git 已删除文件（磁盘上不存在，按 git 记录显示：红色 + 删除线）
+    if (typeof parentPath === 'string' && state.git.loaded) {
+      for (const p in state.git.changes) {
+        if (state.git.changes[p] !== 'deleted') continue;
+        const par = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+        if (par === parentPath && !list.some((x) => x.path === p)) {
+          list.push({ name: p.split('/').pop(), path: p, dir: false, deleted: true, size: 0 });
+        }
+      }
+      list.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+    }
+    list.forEach((item) => {
       const node = document.createElement('div');
       node.className = 'node' + (item.dir ? '' : ' file') + (state.treeOpen[item.path] && item.dir ? '' : ' closed');
       const row = document.createElement('div');
       row.className = 'row ' + (item.dir ? 'dir' : 'file');
       if (item.path === state.active) row.classList.add('active');
+      const gst = item.deleted ? 'deleted' : (item.dir ? (state.git.dirStatus[item.path] || '') : (state.git.changes[item.path] || ''));
 
       const chev = document.createElement('span');
       chev.className = 'chevron';
@@ -106,19 +167,23 @@
       icon.className = 'ficon';
       icon.textContent = item.dir ? '▤' : '◇';
       const name = document.createElement('span');
-      name.className = 'fname';
+      name.className = 'fname' + (gst ? ' git-' + gst : '');
       name.textContent = item.name;
+      if (gst) row.title = (GIT_LABEL[gst] || gst) + '：' + item.path;
       row.append(chev, icon, name);
 
       if (item.dir) {
         row.addEventListener('click', () => {
-          const open = !node.classList.contains('closed') ? false : true;
+          const willOpen = node.classList.contains('closed');
           node.classList.toggle('closed');
-          if (open) state.treeOpen[item.path] = true; else delete state.treeOpen[item.path];
+          if (willOpen) {
+            state.treeOpen[item.path] = true;
+            if (!item.children && item.hasChildren !== false) loadDir(item);
+          } else delete state.treeOpen[item.path];
           saveLs(wsKey(LS_KEYS.treeOpen), state.treeOpen);
         });
       } else {
-        row.addEventListener('click', () => openFile(item.path));
+        row.addEventListener('click', () => (item.deleted ? openGitDeleted(item.path) : openFile(item.path)));
       }
       row.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
@@ -139,17 +204,40 @@
         ev.dataTransfer.effectAllowed = 'move';
       });
       row.setAttribute('draggable', 'true');
+      row.dataset.path = item.path;   // markTreeActive 高亮 / Delete 键判定依赖此属性
 
       node.appendChild(row);
-      if (item.dir) buildNodes(node, item.children, false);
+      if (item.dir) {
+        if (item.children) buildNodes(node, item.children, false, item.path);
+        else if (state.treeOpen[item.path] && item.hasChildren !== false) {
+          const tip = document.createElement('div');
+          tip.className = 'tree-loading';
+          tip.textContent = '加载中…';
+          node.appendChild(tip);
+          loadDir(item);
+        }
+      }
       wrap.appendChild(node);
     });
     box.appendChild(wrap);
-    if (root && !nodes.length) {
+    if (root && !list.length) {
       const empty = document.createElement('div');
       empty.className = 'side-info';
       empty.textContent = '（工作区为空，点 ⊞ 新建文件）';
       box.appendChild(empty);
+    }
+  }
+
+  /** 恢复已展开目录的懒加载链（刷新 / 切工作区后）。 */
+  async function restoreExpanded(nodes) {
+    for (const n of nodes || []) {
+      if (n.dir && state.treeOpen[n.path] && !n.children) {
+        try {
+          const d = await api('tree?path=' + encodeURIComponent(n.path));
+          n.children = d.tree;
+          await restoreExpanded(n.children);
+        } catch { /* 目录可能已不存在 */ }
+      }
     }
   }
 
@@ -158,7 +246,8 @@
     const sc = keepScroll ? box.scrollTop : 0;
     const data = await api('tree');
     state.tree = data.tree;
-    state.fileCount = countFiles(state.tree);
+    await restoreExpanded(state.tree);
+    state.fileCount = countLoaded(state.tree);
     renderTree();
     box.scrollTop = sc;
     if (state.manifest) { renderSandboxFiles(); renderCourseLib(); }
@@ -175,7 +264,12 @@
     state.tabs.forEach((t) => {
       const el = document.createElement('div');
       const fileActive = t.path === state.active && state.mainMode === 'file';
-      el.className = 'tab' + (fileActive ? ' active' : '') + (t.dirty ? ' dirty' : '');
+      el.className = 'tab' + (fileActive ? ' active' : '') + (t.dirty ? ' dirty' : '') + ((t.extChanged || t.extDeleted) ? ' ext-changed' : '');
+      if (t.extDeleted) el.title = t.name + ' 已在外部被删除（本窗口内容仍保留，保存将重新创建）';
+      else if (t.extChanged) el.title = t.name + ' 已在外部刷新；本窗口有未保存修改，未自动刷新';
+      if (t.image) el.dataset.kind = 'image';
+      else if (t.ext) el.dataset.kind = t.ext.kind || 'ext';
+      else if (t.card) el.dataset.kind = 'card';
       const dot = document.createElement('span');
       dot.className = 'dirty-dot';
       dot.title = '未保存';
@@ -220,11 +314,46 @@
       ? PAGES[state.zoneActive.main].title + ' — web-studio — 工作台'
       : (state.active && state.mainMode === 'file' ? state.active.split('/').pop() + ' — web-studio — 工作台' : 'web-studio — 工作台');
     $('title-text').textContent = pageTitle;
+    // 激活标签变化时滚入可视区（手动浏览其他标签时不打扰）；翻页按钮按溢出情况显隐
+    const actKey = state.active + ':' + state.mainMode + ':' + state.zoneActive.main;
+    if (tabsEl._actKey !== actKey) {
+      tabsEl._actKey = actKey;
+      const act = tabsEl.querySelector('.tab.active');
+      if (act) {
+        const l = act.offsetLeft, r = l + act.offsetWidth;
+        if (l < tabsEl.scrollLeft) tabsEl.scrollLeft = l;
+        else if (r > tabsEl.scrollLeft + tabsEl.clientWidth) tabsEl.scrollLeft = r - tabsEl.clientWidth;
+      }
+    }
+    updateTabsNav();
+    renderExtBanner();
+  }
+
+  /** 标签栏左右翻页按钮：仅在标签溢出时显示，到尽头置灰。 */
+  function updateTabsNav() {
+    const el = $('tabs');
+    const over = el.scrollWidth > el.clientWidth + 1;
+    const prev = $('tabs-prev'), next = $('tabs-next');
+    prev.classList.toggle('hidden', !over);
+    next.classList.toggle('hidden', !over);
+    if (over) {
+      prev.disabled = el.scrollLeft <= 0;
+      next.disabled = el.scrollLeft >= el.scrollWidth - el.clientWidth - 1;
+    }
   }
 
   function renderBreadcrumb(path) {
     const bc = $('breadcrumb');
     bc.textContent = '';
+    const dt = tabOf(path);
+    if (dt && dt.dropped) {
+      const c = document.createElement('span');
+      c.className = 'crumb-cur';
+      c.textContent = dt.name + '（拖放打开）';
+      bc.appendChild(c);
+      appendWrapToggle(bc, dt);
+      return;
+    }
     const parts = path.split('/');
     parts.forEach((p, i) => {
       if (i) {
@@ -238,23 +367,72 @@
       c.textContent = p;
       bc.appendChild(c);
     });
+    appendWrapToggle(bc, dt);
+  }
+
+  /** 面包屑行右侧的“自动换行”开关（仅文本编辑标签可用）。 */
+  function appendWrapToggle(bc, dt) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'wrap-toggle';
+    b.className = 'icon-btn txt wrap-toggle' + (dt && dt.wrap ? ' on' : '');
+    b.title = '自动换行：超出主视图宽度的文字折到下一行（行号不计折叠行）';
+    b.textContent = '自动换行';
+    if (!dt || dt.image || dt.ext || dt.card || dt.slice) b.classList.add('hidden');
+    b.addEventListener('click', toggleWrap);
+    bc.appendChild(b);
   }
 
   function renderGutter() {
     const t = tabOf(state.active);
-    const hex = !!(t && t.slice && t.slice.mode === 'hex-page');
-    const lineBytes = (t && t.slice && t.slice.lineBytes) || 32;
-    const base = (t && t.slice && t.slice.offset) || 0;
     const lines = editor.value.split('\n').length;
-    const key = lines + ':' + (hex ? 'hex:' + base + ':' + lineBytes : 'txt');
+    const diff = t && t.diff && !t.diff.binary ? t.diff : null;
+    // 行号列宽度自适应：标记列固定 18px + 数字位数×9px + 右侧留白；位数增多时扩宽整栏，不与标记重叠
+    const digits = String(lines).length;
+    gutter.style.width = Math.max(56, 18 + Math.max(2, digits) * 9 + 12) + 'px';
+    const wrapOn = !!(t && t.wrap);
+    const key = lines + ':txt:' + (diff ? diff._v : 'nd') + ':' + (wrapOn ? 'w' + wrapVersion : 'nw');
     if (gutter._key === key) return;
     gutter._key = key;
     const frag = document.createDocumentFragment();
+    const errs = (t && t.errMarks) || null;   // 行号 → 'err'|'warn'（错误/警告标记）
+    const bps = (t && t.bpMarks) || null;     // Set<行号>（断点标记）
+    const execLine = t && typeof t.execLine === 'number' ? t.execLine : -1; // 单步执行当前行
     for (let i = 0; i < lines; i++) {
       const d = document.createElement('div');
-      d.textContent = hex
-        ? (base + i * lineBytes).toString(16).toUpperCase().padStart(8, '0')
-        : i + 1;
+      d.className = 'gl';
+      // 自动换行：行高 = 该逻辑行折行后的视觉高度（行号不计折叠行），行号对齐首行
+      if (wrapOn && wrapHeights && wrapHeights[i]) { d.style.height = wrapHeights[i] + 'px'; d.style.alignItems = 'flex-start'; }
+      // 标记列：断点 > 单步执行 > 错误/警告 > GIT 差异，与行号列完全分离
+      const slot = document.createElement('span');
+      slot.className = 'gms';
+      const mk = diff && diff.markers ? diff.markers[i] : null;
+      if (bps && bps.has(i)) {
+        const g = document.createElement('span');
+        g.className = 'gm bp'; g.textContent = '●'; g.title = '断点';
+        slot.appendChild(g);
+      } else if (i === execLine) {
+        const g = document.createElement('span');
+        g.className = 'gm exec'; g.textContent = '▶'; g.title = '单步执行当前行';
+        slot.appendChild(g);
+      } else if (errs && errs[i]) {
+        const g = document.createElement('span');
+        g.className = 'gm ' + (errs[i] === 'warn' ? 'warn' : 'err');
+        g.textContent = '●'; g.title = errs[i] === 'warn' ? '警告' : '错误';
+        slot.appendChild(g);
+      } else if (mk) {
+        const ty = mk.types.del ? 'del' : mk.types.mod ? 'mod' : 'add';
+        const g = document.createElement('span');
+        g.className = 'gm ' + ty;
+        g.textContent = ty === 'del' ? '−' : ty === 'mod' ? '~' : '+';
+        g.title = '点击查看原版本 / 新版本对比';
+        g.addEventListener('click', (ev) => { ev.stopPropagation(); openDiffModal(t, (mk.hunks && mk.hunks[0]) || 0); });
+        slot.appendChild(g);
+      }
+      const num = document.createElement('span');
+      num.className = 'gln';
+      num.textContent = i + 1;
+      d.append(slot, num);
       frag.appendChild(d);
     }
     gutter.textContent = '';
@@ -282,50 +460,317 @@
 
   /* ---------------- 未保存内容缓存（切换/关闭工作区时暂存到文件所在目录） ---------------- */
 
-  async function loadUnsavedCache(relPath) {
-    try { return await api('unsaved-cache?path=' + encodeURIComponent(relPath)); }
+  async function loadUnsavedCache(relPath, abs) {
+    try { return await api('unsaved-cache?path=' + encodeURIComponent(relPath) + (abs ? '&abs=1' : '')); }
     catch { return { exists: false }; }
   }
-  async function saveUnsavedCache(relPath, content) {
-    await api('unsaved-cache', { method: 'POST', body: JSON.stringify({ action: 'save', path: relPath, content }) });
+  async function saveUnsavedCache(relPath, content, abs) {
+    await api('unsaved-cache', { method: 'POST', body: JSON.stringify({ action: 'save', path: relPath, content, ...(abs ? { abs: 1 } : {}) }) });
   }
-  async function clearUnsavedCache(relPath) {
-    try { await api('unsaved-cache', { method: 'POST', body: JSON.stringify({ action: 'clear', path: relPath }) }); } catch { /* ignore */ }
+  async function clearUnsavedCache(relPath, abs) {
+    try { await api('unsaved-cache', { method: 'POST', body: JSON.stringify({ action: 'clear', path: relPath, ...(abs ? { abs: 1 } : {}) }) }); } catch { /* ignore */ }
   }
   /** 把当前所有未保存（且可编辑）标签页的内容写入各自所在目录的缓存文件。 */
   async function persistDirtyCaches() {
     for (const t of state.tabs) {
-      if (t.dirty && !t.slice) {
-        try { await saveUnsavedCache(t.path, t.content); }
+      if (t.dirty && !t.slice && !t.dropped) {
+        try { await saveUnsavedCache(t.path, t.content, t.abs); }
         catch (e) { log('缓存未保存内容失败 ' + t.path + '：' + e.message, true); }
       }
     }
   }
 
-  async function openFile(path) {
+  /** 打开一个文件为标签页。
+ *  rel 模式：工作区相对路径（树/欢迎页/培训章节用）。
+ *  abs 模式：盘符绝对路径（「打开文件…」选到的工作区外文件）——不切换工作区、不要求在文件树内，
+ *  保存/分页/未保存缓存等请求都附带 abs 标志，由服务端按绝对路径解析。 */
+  /* ---------------- 打开单个文件（工作区外文件不强制切工作区） ---------------- */
+
+  /** 智能打开一个绝对路径文件（Ctrl+O 选择结果 / 双击文件启动 ?open= 参数共用）。
+   *  工作区内 → 转相对路径打开（与文件树联动，享受重命名/删除/运行等全部能力）；
+   *  工作区外 → 以绝对路径标签直接打开（abs 模式），不切换工作区、不动文件树，保存直接写回原文件。 */
+  async function openSmartFile(absPath) {
+    const p = String(absPath || '').replace(/\\/g, '/');
+    if (!p) return;
+    const ws = String(state.ws.current || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (ws && p.toLowerCase().startsWith(ws.toLowerCase() + '/')) {
+      await openFile(p.slice(ws.length + 1));       // 工作区内：相对路径打开
+      return;
+    }
+    await openFile(p, { abs: true });                 // 工作区外：独立单文件标签
+  }
+
+  /** 文件菜单「打开文件…」/ Ctrl+O：弹出系统文件选择框后交给 openSmartFile。 */
+  async function openSingleFile() {
+    let pick;
+    try {
+      pick = await api('workspace/pick-file', { method: 'POST' });
+    } catch (e) {
+      toast('文件选择器无法打开：' + e.message);
+      log('文件选择器无法打开：' + e.message, true);
+      return;
+    }
+    if (!pick || pick.cancelled || !pick.path) return;
+    await openSmartFile(pick.path);
+  }
+
+  /* ---------------- 拖放打开：从资源管理器拖文件进窗口直接打开 ---------------- */
+
+  /** 遍历文件树找同名文件候选路径。 */
+  function treePathsByName(name) {
+    const out = [];
+    const lower = String(name).toLowerCase();
+    const walk = (nodes) => (nodes || []).forEach((n) => {
+      if (n.dir) walk(n.children);
+      else if (String(n.name).toLowerCase() === lower) out.push(n.path);
+    });
+    walk(state.tree);
+    return out;
+  }
+
+  /** 把拖入文件与工作区同名文件按大小 + 内容核对，命中则返回真实路径（享受完整原生能力）。 */
+  async function resolveWorkspacePath(file, utf8, gbk) {
+    let candidates = treePathsByName(file.name);
+    try {
+      const r = await api('find?exact=1&name=' + encodeURIComponent(file.name));
+      if (r.paths && r.paths.length) candidates = r.paths.map((x) => x.path);
+    } catch { /* 服务端检索不可用时退回已加载树 */ }
+    for (const p of candidates.slice(0, 8)) {
+      try {
+        const data = await api('read?path=' + encodeURIComponent(p));
+        if (data.size !== file.size) continue;
+        if (data.mode !== 'full') return p; // 大文件 / 二进制：同名同大小即认定
+        if (data.content === utf8 || (gbk && data.content === gbk)) return p;
+      } catch { /* 读取失败跳过该候选 */ }
+    }
+    return null;
+  }
+
+  /* ---------------- 拖放文件的本地判定与流式分页（不经过服务端） ----------------
+     二进制/未知 → HEX 只读分页（每页 4096 字节，File.slice 按需读取，不限大小）；
+     大文本 → 64KB 分块建字符索引后按页定点读取（每页 4096 字符，只读）。 */
+
+  const LOCAL_CHUNK = 65536;
+  const LOCAL_FULL_LIMIT = 2 * 1024 * 1024;
+  const LOCAL_TEXT_MAX = 64 * 1024 * 1024;
+
+  /** 与服务端 detectTextEncoding 同一口径的头部编码判定；null = 二进制。 */
+  function detectLocalEncoding(head) {
+    if (!head.length) return 'utf8';
+    if (head.length >= 2 && head[0] === 0xFF && head[1] === 0xFE) return 'utf16le';
+    if (head.length >= 2 && head[0] === 0xFE && head[1] === 0xFF) return 'utf16be';
+    if (head.includes(0)) return null;
+    if (head.length >= 3 && head[0] === 0xEF && head[1] === 0xBB && head[2] === 0xBF) return 'utf8-bom';
+    try { new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true }); return 'utf8'; } catch { /* 继续 */ }
+    if (head.some((b) => b >= 0x80)) {
+      try { new TextDecoder('gbk', { fatal: true }).decode(head, { stream: true }); return 'gbk'; } catch { /* 不是 GBK */ }
+    }
+    const ctrl = head.filter((b) => b < 0x20 && ![0x09, 0x0a, 0x0d, 0x0c, 0x1b].includes(b)).length;
+    if (ctrl * 100 < head.length && head.some((b) => b >= 0x20 && b < 0x7f)) return 'latin1';
+    return null;
+  }
+
+  function localDecoder(enc) {
+    if (enc === 'latin1') return null;
+    const label = enc === 'gbk' ? 'gbk' : enc === 'utf16le' ? 'utf-16le' : enc === 'utf16be' ? 'utf-16be' : 'utf-8';
+    return new TextDecoder(label);
+  }
+  function decodeLocalChunk(bytes, enc, dec) {
+    if (enc === 'latin1') { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return s; }
+    return dec.decode(bytes);
+  }
+  function concatBytes(a, b) {
+    if (!a.length) return b;
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0); out.set(b, a.length);
+    return out;
+  }
+
+  /** 本块可安全整段解码的字节数：尾部不完整的多字节序列留给下一块，保证分块边界落在字符边界。 */
+  function safeSplit(buf, enc) {
+    const n = buf.length;
+    if (enc === 'latin1') return n;
+    if (enc === 'utf16le' || enc === 'utf16be') {
+      let take = n - (n % 2);
+      if (take >= 2) {
+        const a = buf[take - 2], b = buf[take - 1];
+        const u = enc === 'utf16be' ? (a << 8) | b : (b << 8) | a;
+        if (u >= 0xD800 && u <= 0xDBFF) take -= 2; // 高代理对留到下一块
+      }
+      return take;
+    }
+    if (enc === 'gbk') return (n && buf[n - 1] >= 0x81 && buf[n - 1] <= 0xFE) ? n - 1 : n;
+    let i = n, back = 0;
+    while (i > 0 && back < 4 && (buf[i - 1] & 0xC0) === 0x80) { i--; back++; }
+    if (i === 0) return n;
+    const lead = buf[i - 1];
+    if (lead < 0x80) return n;
+    const need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    return (i - 1 + need <= n) ? n : i - 1;
+  }
+
+  /** 流式扫描整个拖放文件，建立「字节偏移 ↔ 累计字符数」分块索引（内存只留当前块）。 */
+  async function buildLocalIndex(file, enc) {
+    const dec = localDecoder(enc);
+    const entries = [];
+    let pos = 0, chars = 0, carry = new Uint8Array(0);
+    for (;;) {
+      entries.push({ byte: pos - carry.length, chars });
+      const raw = new Uint8Array(await file.slice(pos, pos + LOCAL_CHUNK).arrayBuffer());
+      pos += raw.length;
+      const buf = carry.length ? concatBytes(carry, raw) : raw;
+      const last = pos >= file.size;
+      const take = last ? buf.length : safeSplit(buf, enc);
+      chars += decodeLocalChunk(buf.subarray(0, take), enc, dec).length;
+      carry = buf.subarray(take);
+      if (last) break;
+    }
+    return { entries, totalChars: chars };
+  }
+
+  /** 按索引定点流式读取一页字符（从最近的分块边界起读，跳过页首偏移）。 */
+  async function localTextPage(file, idx, enc, charStart, pageChars) {
+    const es = idx.entries;
+    let lo = 0, hi = es.length - 1, k = 0;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (es[mid].chars <= charStart) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+    const dec = localDecoder(enc);
+    let pos = es[k].byte, skip = charStart - es[k].chars, out = '', carry = new Uint8Array(0);
+    while (out.length < pageChars && (pos < file.size || carry.length)) {
+      const raw = new Uint8Array(await file.slice(pos, pos + LOCAL_CHUNK).arrayBuffer());
+      pos += raw.length;
+      const buf = carry.length ? concatBytes(carry, raw) : raw;
+      const last = pos >= file.size;
+      const take = last ? buf.length : safeSplit(buf, enc);
+      let s = decodeLocalChunk(buf.subarray(0, take), enc, dec);
+      carry = buf.subarray(take);
+      if (skip > 0) { const cut = Math.min(skip, s.length); s = s.slice(cut); skip -= cut; }
+      out += s;
+      if (last) break;
+    }
+    return out.slice(0, pageChars);
+  }
+
+  function dropTabPath(name) {
+    let path = 'drop:' + name;
+    for (let i = 2; tabOf(path); i++) path = 'drop:' + name + '(' + i + ')';
+    return path;
+  }
+
+  /** 打开一个拖入的文件：
+   *  二进制/未知 → 本地 HEX 只读分页；大文本 → 本地流式分页；
+   *  小文本 → 工作区内能核对上走正常 openFile，否则用 File System Access 句柄承载写回。 */
+  async function openDroppedFile(file, handle) {
+    // 拖入的图片：本地 Blob 直接预览，不经过服务端
+    if (isImgName(file.name)) {
+      await openImageTab(dropTabPath(file.name), false, file);
+      return;
+    }
+    const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
+    const enc = detectLocalEncoding(head);
+    const path = dropTabPath(file.name);
+
+    if (!enc) {
+      // 二进制拖放：hex-viewer 扩展认领（本地 File 直读）；无扩展时占位卡片兑底
+      if (await Ext.claim({ type: 'bin-local', file, name: file.name, dropPath: path })) return;
+      const t = {
+        path, name: file.name, dirty: false, dropped: true, content: '',
+        card: {
+          type: 'binary', lang: '二进制 · 占位',
+          title: '二进制文件 · ' + formatBytes(file.size),
+          message: '拖入的文件按文本编码规则判定为二进制，不能直接作为文本编辑。',
+          hint: '安装并启用 hex-viewer 扩展后，可按 HEX 只读分页查看内容。',
+        },
+      };
+      state.tabs.push(t);
+      activateTab(path);
+      persistTabs();
+      log('拖放打开（二进制占位）' + file.name + '（' + formatBytes(file.size) + '）');
+      toast('已拖放打开：' + file.name + '（二进制；查看内容需启用 hex-viewer 扩展）');
+      return;
+    }
+
+    if (file.size > LOCAL_TEXT_MAX) { toast('文本文件超过 64MB，无法分页显示：' + file.name); return; }
+
+    if (file.size > LOCAL_FULL_LIMIT) {
+      toast('正在流式读取大文本：' + file.name + '…');
+      const idx = await buildLocalIndex(file, enc);
+      const content = await localTextPage(file, idx, enc, 0, 4096);
+      const t = {
+        path, name: file.name, dirty: false, dropped: true, content,
+        slice: { mode: 'text-page', local: true, file, enc, idx, size: file.size, offset: 0, totalChars: idx.totalChars, pageChars: 4096 },
+      };
+      if (enc !== 'utf8' && enc !== 'utf8-bom') t.encoding = enc;
+      state.tabs.push(t);
+      activateTab(path);
+      persistTabs();
+      log('拖放打开（大文本流式分页）' + file.name + '（' + formatBytes(file.size) + ' · ' + idx.totalChars.toLocaleString() + ' 字符）');
+      toast('已拖放打开：' + file.name + '（大文本，只读分页）');
+      return;
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const content = decodeLocalChunk(bytes, enc, localDecoder(enc));
+    const wsPath = await resolveWorkspacePath(file, content, null);
+    if (wsPath) {
+      await openFile(wsPath);
+      toast('已打开工作区文件：' + wsPath);
+      return;
+    }
+    const t = { path, name: file.name, dirty: false, dropped: true, fsHandle: handle || null, content, original: content };
+    if (enc !== 'utf8' && enc !== 'utf8-bom') t.encoding = enc;
+    state.tabs.push(t);
+    activateTab(path);
+    persistTabs();
+    log('拖放打开 ' + file.name + '（' + formatBytes(file.size) + (handle ? '，保存写回原文件' : '，当前浏览器不支持写回') + '）');
+    toast(handle
+      ? '已拖放打开：' + file.name + '（Ctrl+S 写回原文件）'
+      : '已拖放打开：' + file.name + '（只读内容，当前浏览器不支持写回，请用 Ctrl+O 打开原文件）');
+    try { editor.focus(); } catch { /* ignore */ }
+  }
+
+  async function openFile(path, opts = {}) {
+    const abs = !!opts.abs;
+    path = String(path || '').replace(/\\/g, '/');
     const existing = tabOf(path);
     if (existing) { activateTab(path); return; }
+    // 图片 → 核心专属预览；SVG / drawio → 扩展认领（svg-board；forceText 可改回文本编辑）
+    if (isImgName(path)) { await openImageTab(path, abs); return; }
+    if (!opts.forceText && (extOf(path) === 'svg' || extOf(path) === 'drawio')) {
+      if (await Ext.claim({ type: extOf(path) === 'svg' ? 'svg-file' : 'drawio-file', path, abs })) return;
+    }
     try {
-      const data = await api('read?path=' + encodeURIComponent(path));
+      const data = await api('read?path=' + encodeURIComponent(path) + (abs ? '&abs=1' : ''));
       const t = { path, name: path.split('/').pop(), dirty: false };
+      if (abs) t.abs = true;
+      if (data.encoding) t.encoding = data.encoding;
       if (data.mode === 'full') {
         t.content = data.content;
         t.original = data.content;
+        t.mtime = data.mtime || '';
         // 切换工作区前自动缓存的未保存内容：存在则恢复，标签页保持 dirty 状态
-        const cache = await loadUnsavedCache(path);
+        const cache = await loadUnsavedCache(path, abs);
         if (cache && cache.exists) {
           t.content = cache.content;
           t.dirty = true;
         }
-      } else {
-        // 大文本 / 二进制：只读分页视图（大文本每页 4096 字符；HEX 每页 4096 个十六进制字符）
+      }
+      else if (data.mode === 'hex-page') {
+        // 二进制：hex-viewer 扩展认领；无扩展时占位卡片兑底
+        if (await Ext.claim({ type: 'hex-file', path, abs })) return;
+        state.tabs.push(binaryCardTab(path, abs, data.size));
+        activateTab(path);
+        persistTabs();
+        log('打开 ' + (abs ? '（工作区外）' : '') + path + '（' + formatBytes(data.size) + ' · 二进制，hex-viewer 未启用，仅占位提示）');
+        toast('已打开二进制文件：' + (path.split('/').pop()) + '（查看内容需启用 hex-viewer 扩展）');
+        return;
+      }
+      else {
+        // 大文本：只读分页视图（每页 4096 字符）
         t.slice = {
-          mode: data.mode,
+          mode: 'text-page',
           offset: data.charStart !== undefined ? data.charStart : data.offset,
           size: data.size,
           totalChars: data.totalChars || null,
-          pageBytes: data.pageBytes || 2048,
-          lineBytes: data.lineBytes || 32,
         };
         t.content = data.content;
       }
@@ -334,9 +779,12 @@
       const note = t.dirty
         ? '含未保存缓存，已恢复'
         : t.slice
-          ? (data.mode === 'hex-page' ? '二进制，HEX 只读分页' : '大文件，只读分页（每页 4096 字符）')
+          ? '大文件，只读分页（每页 4096 字符）'
           : '可编辑';
-      log('打开 ' + path + '（' + formatBytes(data.size) + ' · ' + note + '）');
+      log('打开 ' + (abs ? '（工作区外）' : '') + path + '（' + formatBytes(data.size) + ' · ' + note + '）');
+      if (abs) toast('已打开单个文件：' + t.name + '（保存直接写回原文件）');
+      // 打开后把焦点交回主工作区编辑器，保证内容立刻可见可编辑
+      try { editor.focus(); } catch { /* ignore */ }
       persistTabs();
     } catch (e) {
       toast('打开失败：' + e.message);
@@ -349,22 +797,54 @@
     if (!t) return;
     state.active = path;
     state.mainMode = 'file';
+    // 图片 / 扩展视图 / 占位卡片：专属视图，不走 textarea 编辑器
+    if (t.image || t.ext || t.card) {
+      if (t.image) renderImageTab(t);
+      else if (t.ext) { const v = extViewerOf(t.ext.id); if (v && v.render) v.render(t); }
+      else renderCardTab(t);
+      renderBreadcrumb(path);
+      applyMainMode();
+      const vv = t.ext ? extViewerOf(t.ext.id) : null;
+      if (t.image) {
+        $('st-lang').textContent = '图片 · ' + extOf(t.name).toUpperCase();
+        $('st-cursor').textContent = t.image.w + ' × ' + t.image.h + ' px';
+      } else if (t.ext) {
+        $('st-lang').textContent = (vv && vv.label) || '扩展视图';
+        $('st-cursor').textContent = vv && vv.status ? vv.status(t) : '';
+      } else {
+        $('st-lang').textContent = t.card.lang || '占位';
+        $('st-cursor').textContent = '';
+      }
+      saveLs(wsKey(LS_KEYS.activeTab), path);
+      markTreeActive(path);
+      syncRuntimeSelect();
+      updateActbar();
+      renderExtBanner();
+      if (findState.open) findRefresh(false);
+      return;
+    }
     editor.value = t.content;
-    editor.readOnly = !!t.slice;
-    gutter.classList.toggle('wide', !!(t.slice && t.slice.mode === 'hex-page'));
+    editor.readOnly = !!t.slice || !!t.gitDeleted;
+    wrapHeights = null; wrapPrefix = null;
+    applyWrap(t);
     renderGutter();
     updateCursor();
     renderBreadcrumb(path);
     renderPageNav();
     applyMainMode();
+    renderSyntax();
+    prepareDiff(t);
     $('st-lang').textContent = t.slice
-      ? (t.slice.mode === 'hex-page' ? '二进制 · HEX' : '文本 · 只读分页')
-      : langOf(path);
+      ? ('文本 · 只读分页' + encSuffix(t))
+      : langOf(path) + encSuffix(t);
     saveLs(wsKey(LS_KEYS.activeTab), path);
     markTreeActive(path);
     syncRuntimeSelect();
     updateActbar();
     editor.scrollTop = 0; editor.scrollLeft = 0; gutter.scrollTop = 0;
+    if (t.wrap) measureWrap();
+    renderExtBanner();
+    if (findState.open) findRefresh(false); // 切换标签后刷新匹配（内容已变）
   }
 
   function markTreeActive(path) {
@@ -379,9 +859,10 @@
     if (t.dirty) {
       const ok = window.confirm(path + ' 尚未保存。\n\n确定关闭并丢弃修改？');
       if (!ok) return;
-      await clearUnsavedCache(path); // 丢弃修改：未保存缓存一并清除
+      if (!t.dropped) await clearUnsavedCache(path, t.abs); // 丢弃修改：未保存缓存一并清除（拖放标签无缓存）
     }
     const idx = state.tabs.indexOf(t);
+    if (t.image && t.image.url) { try { URL.revokeObjectURL(t.image.url); } catch { /* ignore */ } }
     state.tabs.splice(idx, 1);
     if (state.active === path) {
       const next = state.tabs[idx] || state.tabs[idx - 1];
@@ -390,6 +871,8 @@
         state.active = '';
         applyMainMode();
         $('st-lang').textContent = '纯文本';
+        editor.classList.remove('hl-on');
+        $('syntax-hl').classList.add('hidden');
       }
     } else renderTabs();
     persistTabs();
@@ -398,16 +881,54 @@
   async function saveTab(path) {
     const t = tabOf(path || state.active);
     if (!t) return;
-    if (t.slice) {
-      toast('当前为只读分页视图（' + (t.slice.mode === 'hex-page' ? '二进制 HEX' : '大文件分页') + '），不支持保存');
+    if (t.image) { toast('图片预览为只读视图，无需保存'); return; }
+    if (t.ext) {
+      const v = extViewerOf(t.ext.id);
+      if (v && v.save) return v.save(t);
+      return toast('扩展视图为只读显示，不支持保存');
+    }
+    if (t.card) { toast('占位视图为只读，不支持保存'); return; }
+    if (t.slice) { toast('当前为只读分页视图（大文本），不支持保存'); return; }
+    if (t.gitDeleted) {
+      toast('该文件已删除，当前为 HEAD 原版本只读视图，不支持保存');
+      return;
+    }
+    if (t.dropped) {
+      // 拖放标签：经 File System Access 句柄写回原文件（不走服务端路径接口）
+      if (!t.fsHandle) { toast('当前浏览器不支持拖放文件写回，请用 Ctrl+O 打开原文件'); return; }
+      if (t.encoding && t.encoding !== 'utf8' && t.encoding !== 'utf8-bom') { toast('非 UTF-8 拖放标签无法写回（浏览器编码限制），请用 Ctrl+O 打开原文件'); return; }
+      try {
+        if (t.fsHandle.queryPermission) {
+          let perm = await t.fsHandle.queryPermission({ mode: 'readwrite' });
+          if (perm !== 'granted' && t.fsHandle.requestPermission) {
+            perm = await t.fsHandle.requestPermission({ mode: 'readwrite' });
+          }
+          if (perm !== 'granted') { toast('未获得写入权限，无法保存'); return; }
+        }
+        const w = await t.fsHandle.createWritable();
+        await w.write(t.content);
+        await w.close();
+        t.original = t.content;
+        t.dirty = false;
+        renderTabs();
+        log('保存（拖放写回）' + t.name + '（' + t.content.length + ' 字符）');
+        toast('已保存 ' + t.name + '（已写回原文件）');
+      } catch (e) {
+        toast('保存失败：' + e.message);
+        log('保存失败（拖放）' + t.name + '：' + e.message, true);
+      }
       return;
     }
     try {
-      await api('save', { method: 'POST', body: JSON.stringify({ path: t.path, content: t.content }) });
+      const resp = await api('save', { method: 'POST', body: JSON.stringify({ path: t.path, content: t.content, ...(t.abs ? { abs: 1 } : {}), ...(t.encoding ? { encoding: t.encoding } : {}) }) });
       t.original = t.content;
       t.dirty = false;
-      await clearUnsavedCache(t.path); // 已落盘：未保存缓存作废
+      t.mtime = (resp && resp.mtime) || t.mtime;
+      t.extChanged = false; t.extDeleted = false;
+      await clearUnsavedCache(t.path, t.abs); // 已落盘：未保存缓存作废
       renderTabs();
+      renderExtBanner();
+      loadGitStatus(false); // 保存后刷新 git 变更与行级差异
       log('保存 ' + t.path + '（' + t.content.length + ' 字符）');
       toast('已保存 ' + t.name);
     } catch (e) {
@@ -424,7 +945,7 @@
 
   function markDirty() {
     const t = tabOf(state.active);
-    if (!t || t.slice) return; // 只读分页视图不可编辑
+    if (!t || t.slice || t.ext || t.card) return; // 只读分页 / 扩展视图 / 占位卡片不可编辑
     if (t.content !== editor.value) {
       t.content = editor.value;
       if (t.content !== t.original && !t.dirty) { t.dirty = true; renderTabs(); }
@@ -432,7 +953,923 @@
     }
     renderGutter();
     updateCursor();
+    const at = tabOf(state.active);
+    if (at && at.wrap) scheduleMeasure();
   }
+
+  /* ---------------- 图片查看器（jpg / png / bmp / gif / webp） ----------------
+     浏览器原生解码渲染（含 gif 动画、png/webp 透明）；服务端 /api/raw 只放行图片扩展名。 */
+
+  const IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp']);
+  function isImgName(name) { return IMG_EXT.has(extOf(name)); }
+
+  async function fetchImageBlob(path, abs) {
+    const res = await fetch('/api/raw?path=' + encodeURIComponent(path) + (abs ? '&abs=1' : ''), { headers: API });
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j && j.message) msg = j.message; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    return await res.blob();
+  }
+
+  function imageDims(url) {
+    return new Promise((resolve) => {
+      const im = new Image();
+      im.onload = () => resolve({ w: im.naturalWidth, h: im.naturalHeight });
+      im.onerror = () => resolve(null);
+      im.src = url;
+    });
+  }
+
+  /** 打开图片为只读预览标签；localFile 为拖放场景的本地 File（不经过服务端）。 */
+  async function openImageTab(path, abs, localFile) {
+    const existing = tabOf(path);
+    if (existing) { activateTab(path); return; }
+    try {
+      const blob = localFile || await fetchImageBlob(path, abs);
+      const url = URL.createObjectURL(blob);
+      const dim = await imageDims(url);
+      if (!dim) {
+        URL.revokeObjectURL(url);
+        throw new Error('图片解码失败（文件可能损坏，或实际格式与扩展名不符）');
+      }
+      const t = {
+        path, name: path.split('/').pop(), dirty: false, content: '',
+        image: { url, size: blob.size, w: dim.w, h: dim.h, zoom: 1, fit: true },
+      };
+      if (abs) t.abs = true;
+      if (localFile) { t.dropped = true; t.image.local = true; }
+      state.tabs.push(t);
+      activateTab(path);
+      persistTabs();
+      log('打开图片 ' + path + '（' + dim.w + '×' + dim.h + ' · ' + formatBytes(blob.size) + '）');
+      toast('已打开图片：' + t.name);
+    } catch (e) {
+      toast('打开图片失败：' + e.message);
+      log('打开图片失败 ' + path + '：' + e.message, true);
+    }
+  }
+
+  function renderImageTab(t) {
+    $('image-name').textContent = t.name;
+    $('image-meta').textContent = t.image.w + ' × ' + t.image.h + ' px · ' + formatBytes(t.image.size) + ' · ' + extOf(t.name).toUpperCase() + (t.abs ? ' · 工作区外' : '');
+    const img = $('image-el');
+    if (img.getAttribute('src') !== t.image.url) img.src = t.image.url;
+    applyImageZoom(t);
+  }
+
+  function applyImageZoom(t) {
+    if (!t || !t.image) return;
+    const host = $('image-canvas');
+    let z = t.image.zoom;
+    if (t.image.fit) {
+      const aw = Math.max(50, host.clientWidth - 44), ah = Math.max(50, host.clientHeight - 44);
+      z = Math.min(1, aw / t.image.w, ah / t.image.h);
+    }
+    t.image.zoom = z;
+    const img = $('image-el');
+    img.style.width = Math.max(1, Math.round(t.image.w * z)) + 'px';
+    img.style.height = 'auto';
+    img.classList.toggle('pixelated', z >= 3); // 高倍放大用像素风，便于查看细节
+    $('img-zoom-label').textContent = Math.round(z * 100) + '%';
+  }
+
+  function imageZoomBy(factor) {
+    const t = tabOf(state.active);
+    if (!t || !t.image) return;
+    t.image.fit = false;
+    t.image.zoom = Math.min(16, Math.max(0.05, t.image.zoom * factor));
+    applyImageZoom(t);
+  }
+
+  /* ---------------- 扩展宿主（extensions/ · 懒加载；契约见 extensions/_template/README.md） ----------------
+     发现与启停经 /api/extensions（node 版与 studio.exe 同语义）；前端按清单懒加载：
+     打开文件 / 菜单命中时 import('/ext/<id>/main.js')，样式随激活注入。
+     扩展缺位/停用时，核心回落：SVG 按纯文本编辑，二进制显示占位卡片，主程序不受影响。 */
+
+  const Ext = { loaded: false, list: [], byId: new Map() };
+
+  function extViewerOf(id) {
+    const info = Ext.byId.get(id);
+    return info && info.viewer ? info.viewer : null;
+  }
+
+  /** 激活一个扩展（幂等）：动态 import 前端入口 → activate(ctx) → 注册表落位。 */
+  async function extEnsure(id) {
+    let info = Ext.byId.get(id);
+    if (info && info.ready) return info;
+    const m = Ext.list.find((x) => x.id === id && x.enabled);
+    if (!m) return null;
+    if (!info) { info = { manifest: m, ready: false, viewer: null, commands: new Map(), ctxFile: [] }; Ext.byId.set(id, info); }
+    else if (info.tried) return null;
+    info.tried = true;
+    try {
+      if (m.entry.style && !document.getElementById('ext-style-' + id)) {
+        fetch('/ext/' + id + '/' + m.entry.style).then((r) => (r.ok ? r.text() : '')).then((css) => {
+          if (!css || document.getElementById('ext-style-' + id)) return;
+          const styleEl = document.createElement('style');
+          styleEl.id = 'ext-style-' + id;
+          styleEl.textContent = css;
+          document.head.appendChild(styleEl);
+        }).catch(() => { /* 样式缺失不阻断 */ });
+      }
+      const mod = await import('/ext/' + id + '/' + m.entry.client);
+      if (typeof mod.activate === 'function') mod.activate(makeExtCtx(id, m, info));
+      info.ready = true;
+      log('extensions', id + ' 已激活（' + (m.name || id) + '）');
+      renderExtView();
+    } catch (e) {
+      log('扩展激活失败 ' + id + '：' + e.message, true);
+      return null;
+    }
+    return info;
+  }
+
+  /** 宿主 API：扩展拿到的一小撮能力面（其余经 /api 走后端）。 */
+  function makeExtCtx(id, m, info) {
+    return {
+      id, manifest: m,
+      api,
+      ui: {
+        toast, log,
+        prompt: (msg, def) => window.prompt(msg, def),
+        confirm: (msg) => window.confirm(msg),
+      },
+      tabs: { find: tabOf, active: () => tabOf(state.active), openFolder: openContainingFolder },
+      host: {
+        panel() {
+          let p = document.querySelector('#editor-body [data-ext-panel="' + id + '"]');
+          if (!p) {
+            p = document.createElement('div');
+            p.setAttribute('data-ext-panel', id);
+            p.classList.add('hidden');
+            $('editor-body').appendChild(p);
+          }
+          return p;
+        },
+        registerViewer(v) { info.viewer = v; },
+        registerCommand(name, fn) { info.commands.set(name, fn); },
+        registerCtxFile(fn) { info.ctxFile.push(fn); },
+        rerenderTabs() { renderTabs(); renderExtBanner(); },
+        refreshTree(force) { return refreshTree(force); },
+        refreshGit() { loadGitStatus(false); },
+        openClaim(payload) { return Ext.claim(payload); },
+        openClaimText(path, abs) { return openFile(path, { abs: !!abs, forceText: true }); },
+        afterExtRelease(t) { activateTab(t.path); renderTabs(); },
+        setActiveDir(p) { state.active = p ? p + '/' : p; },
+        activeDirForCreate() { return activeDirForCreate(); },
+      },
+    };
+  }
+
+  /** 把某扩展的静态菜单贡献布置到菜单栏（幂等；启停切换后可重跑，新启用的扩展即时出现菜单项）。 */
+  function mountExtMenus(m) {
+    if (!m.enabled) return;
+    const menus = m.contributes && Array.isArray(m.contributes.menus) ? m.contributes.menus : [];
+    for (const c of menus) {
+      const dd = document.getElementById(c.menu);
+      if (!dd || !c.command) continue;
+      if (dd.querySelector('[data-ext-menu="' + m.id + '"][data-ext-cmd="' + c.command + '"]')) continue;
+      const el = document.createElement('div');
+      el.className = 'menu-item';
+      el.dataset.extMenu = m.id;
+      el.dataset.extCmd = c.command;
+      el.textContent = c.label || c.command;
+      el.addEventListener('click', async () => {
+        const info = await extEnsure(m.id);
+        if (!info) { toast('扩展 ' + m.id + ' 暂不可用（详见日志）'); return; }
+        const fn = info.commands.get(c.command);
+        if (fn) fn(); else toast('扩展 ' + m.id + ' 未实现命令 ' + c.command);
+      });
+      const anchor = c.after && dd.querySelector('.menu-item[data-act="' + c.after + '"]');
+      if (anchor && anchor.nextSibling) dd.insertBefore(el, anchor.nextSibling);
+      else dd.appendChild(el);
+    }
+  }
+
+  /** 拉清单 + 布置静态 UI 贡献 + 渲染左栏「扩展」页（菜单项：未加载扩展代码即可显示，点击时才激活）。 */
+  async function extInit(force) {
+    if (Ext.loaded && !force) return Ext.list;
+    try {
+      const data = await api('extensions');
+      Ext.list = Array.isArray(data && data.extensions) ? data.extensions : [];
+    } catch { Ext.list = []; }
+    for (const m of Ext.list) mountExtMenus(m);
+    const rf = $('ext-refresh-btn');
+    if (rf && !rf.dataset.bound) {
+      rf.dataset.bound = '1';
+      rf.addEventListener('click', async () => {
+        rf.disabled = true;
+        try { await extInit(true); toast('已重新扫描 extensions/'); }
+        catch (e) { toast('重新扫描失败：' + e.message); }
+        rf.disabled = false;
+      });
+    }
+    const hp = $('ext-help-btn');
+    if (hp && !hp.dataset.bound) {
+      hp.dataset.bound = '1';
+      hp.addEventListener('click', (ev) => { ev.stopPropagation(); toggleExtHelp(hp); });
+    }
+    const off = Ext.list.filter((x) => !x.enabled);
+    if (Ext.list.length) log('extensions', Ext.list.length + ' 个扩展，启用 ' + (Ext.list.length - off.length) + (off.length ? '（停用：' + off.map((x) => x.id).join(', ') + '）' : ''));
+    Ext.loaded = true;
+    renderExtView();
+    return Ext.list;
+  }
+
+  /** 打开链认领：按清单顺序尝试「已启用且声明 claims 包含该类型」的扩展。
+   *  返回打开的标签（tab 激活完成），无人认领时返回 false（核心兜底）。 */
+  Ext.claim = async function (payload) {
+    const type = payload && payload.type;
+    if (!type) return false;
+    await extInit();
+    for (const m of Ext.list) {
+      if (!m.enabled || !Array.isArray(m.claims) || !m.claims.includes(type)) continue;
+      const info = await extEnsure(m.id);
+      if (!info || !info.viewer || !info.viewer.canOpen || !info.viewer.canOpen(payload)) continue;
+      try {
+        const t = await info.viewer.open(payload);
+        if (!t) continue; // 扩弃权，交回核心
+        if (!t.ext) t.ext = { id: m.id, kind: info.viewer.kind || 'ext' };
+        else if (!t.ext.id) t.ext.id = m.id;
+        if (!t.name && t.path) t.name = t.path.split('/').pop();
+        if (!tabOf(t.path)) state.tabs.push(t);
+        activateTab(t.path);
+        persistTabs();
+        if (state.tabs.indexOf(tabOf(t.path)) < 0) state.tabs.push(t);
+        return tabOf(t.path);
+      } catch (e) {
+        toast('扩展 ' + m.id + ' 打开失败：' + e.message);
+        log('扩展打开失败 ' + m.id + '：' + e.message, true);
+      }
+    }
+    return false;
+  };
+
+  /** 右键菜单贡献：只聚合「已激活」的扩展（未激活扩展无法知道其菜单项）。 */
+  function extCtxItems(item) {
+    const out = [];
+    for (const m of Ext.list) {
+      if (!m.enabled) continue;
+      const info = Ext.byId.get(m.id);
+      if (!info || !info.ready || !info.ctxFile.length) continue;
+      for (const fn of info.ctxFile) {
+        try { out.push(...(fn(item) || [])); } catch (e) { log('扩展右键菜单失败 ' + m.id + '：' + e.message, true); }
+      }
+    }
+    return out;
+  }
+
+  /* ---------------- 左栏「扩展」页：发现 / 启停 / 激活三层状态 ---------------- */
+
+  /** claims → 用户能看懂的能力描述。 */
+  function extClaimsText(m) {
+    const map = {
+      'svg-file': '.svg 画板编辑',
+      'drawio-file': '.drawio 画板编辑',
+      'hex-file': '二进制 HEX 分页',
+      'bin-local': '拖入的二进制文件',
+    };
+    const out = (m.claims || []).map((c) => map[c] || c);
+    return out.length ? out.join(' · ') : '无文件认领（仅命令/菜单贡献）';
+  }
+
+  /** 三层状态：已激活（代码已载入）/ 已启用·待触发（懒加载）/ 停用或不可用。 */
+  function extStateBadge(m) {
+    if (!m.enabled) {
+      return { cls: 'off', text: m.reason ? '不可用 · ' + m.reason : '已停用' };
+    }
+    const info = Ext.byId.get(m.id);
+    if (info && info.ready) return { cls: 'on', text: '已激活 · 代码已载入' };
+    if (info && info.tried) return { cls: 'off', text: '激活失败（详见日志）' };
+    return { cls: 'wait', text: '已启用 · 待触发' };
+  }
+
+  function renderExtView() {
+    const list = $('ext-list');
+    if (!list) return;
+    list.textContent = '';
+    if (!Ext.list.length) {
+      const p = document.createElement('div');
+      p.className = 'ext-desc';
+      p.style.padding = '14px 12px';
+      p.textContent = '未发现任何扩展。把扩展文件夹放入 extensions/ 后点右上 ↻ 重新扫描（目录里需含 manifest.json）。';
+      list.appendChild(p);
+      return;
+    }
+    for (const m of Ext.list) {
+      const row = document.createElement('div');
+      row.className = 'ext-row';
+      // 头行：名称/版本 + 状态徽标
+      const head = document.createElement('div');
+      head.className = 'ext-head';
+      const nm = document.createElement('span');
+      nm.className = 'ext-name';
+      nm.textContent = m.name || m.id;
+      nm.title = m.id;
+      const ver = document.createElement('span');
+      ver.className = 'ext-ver';
+      ver.textContent = m.id + (m.version ? ' · v' + m.version : '');
+      const b = extStateBadge(m);
+      const badge = document.createElement('span');
+      badge.className = 'ext-badge ' + b.cls;
+      badge.textContent = b.text;
+      head.append(nm, ver, badge);
+      // 描述 + 认领能力 + 启停
+      const desc = document.createElement('div');
+      desc.className = 'ext-desc';
+      desc.textContent = m.description || '';
+      const claims = document.createElement('div');
+      claims.className = 'ext-claims';
+      claims.innerHTML = '接管：<b>' + extClaimsText(m) + '</b>';
+      const acts = document.createElement('div');
+      acts.className = 'ext-actions';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      // 徽标随启停/激活变化 → 单一渲染函数，重跑即可
+      const syncRow = () => {
+        const bb = extStateBadge(m);
+        badge.className = 'ext-badge ' + bb.cls;
+        badge.textContent = bb.text;
+        btn.className = 'diff-btn' + (m.enabled ? ' active' : '');
+        btn.textContent = m.enabled ? '停用' : '启用';
+      };
+      syncRow();
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const data = await api('extensions', { method: 'POST', body: JSON.stringify({ id: m.id, enabled: !m.enabled }) });
+          if (data && Array.isArray(data.extensions)) Ext.list = data.extensions;
+          const cur = Ext.list.find((x) => x.id === m.id) || m; // Ext.list 已是同对象引用时无需替换
+          // 启用：即时补菜单项（认领随时可命中）；停用：刷新页面后菜单项移除，逻辑上已不再认领
+          if (cur.enabled) { mountExtMenus(cur); renderExtView(); return; }
+          toast('已停用 ' + m.id + '（刷新页面后完全生效）');
+        } catch (e) { toast('操作失败：' + e.message); }
+        btn.disabled = false;
+        renderExtView();
+      });
+      acts.append(btn);
+      row.append(head, desc, claims, acts);
+      list.appendChild(row);
+    }
+  }
+
+  /** 「帮助 → 扩展管理…」与活动栏「扩展」同一落地：展示左栏扩展页。 */
+  async function showExtView() {
+    await extInit();
+    ensurePageVisible('ext');
+    renderExtView();
+  }
+
+  /* ---- 扩展页标题旁「?」：淡入淡出使用说明 ---- */
+  let extHelpPop = null;
+  let extHelpTimer = 0;
+  function hideExtHelp() {
+    if (extHelpPop) extHelpPop.classList.remove('show');
+    clearTimeout(extHelpTimer);
+  }
+  function toggleExtHelp(anchor) {
+    if (!extHelpPop) {
+      extHelpPop = document.createElement('div');
+      extHelpPop.className = 'ext-help-pop';
+      extHelpPop.innerHTML = [
+        '<div><b>安装</b> ＝ 插件文件夹放入 <code>extensions/</code></div>',
+        '<div><b>卸载</b> ＝ 删除 <code>extensions/</code> 下插件文件夹</div>',
+        '<div><b>扩展懒加载</b>：打开对应文件 / 命中菜单时才载入代码（或直接刷新）</div>',
+      ].join('');
+      document.body.appendChild(extHelpPop);
+      // 点击提示框以外的地方 / 再点「?」/ Esc 收起
+      document.addEventListener('click', (ev) => {
+        if (extHelpPop.classList.contains('show') && !extHelpPop.contains(ev.target) && ev.target !== anchor && !anchor.contains(ev.target)) hideExtHelp();
+      });
+      document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideExtHelp(); });
+    }
+    if (extHelpPop.classList.contains('show')) { hideExtHelp(); return; }
+    const r = anchor.getBoundingClientRect();
+    // 贴在「?」下方，不超出视口右缘
+    const w = 280;
+    let left = Math.min(r.left, window.innerWidth - w - 12);
+    extHelpPop.style.left = Math.max(8, left) + 'px';
+    extHelpPop.style.top = (r.bottom + 8) + 'px';
+    // 强制 reflow 后再加 .show，确保淡入过渡生效
+    void extHelpPop.offsetWidth;
+    extHelpPop.classList.add('show');
+    clearTimeout(extHelpTimer);
+    extHelpTimer = setTimeout(hideExtHelp, 6000);
+  }
+
+  /* ---------------- 占位卡片（核心兜底：扩展缺位/停用时的信息视图） ---------------- */
+
+  function binaryCardTab(path, abs, size) {
+    const t = {
+      path, name: path.split('/').pop(), dirty: false, content: '',
+      card: {
+        type: 'binary',
+        lang: '二进制 · 占位',
+        title: '二进制文件 · ' + formatBytes(size),
+        message: '按文本编码规则（UTF-8 / UTF-16 / GBK / Latin-1）判定为二进制，不能直接作为文本编辑。',
+        hint: '安装并启用 hex-viewer 扩展后，可按 HEX 只读分页查看内容（extensions/hex-viewer/）。',
+      },
+    };
+    if (abs) t.abs = true;
+    return t;
+  }
+
+  function renderCardTab(t) {
+    $('card-title').textContent = t.card.title || t.name;
+    $('card-msg').textContent = t.card.message || '';
+    const hint = $('card-hint');
+    if (t.card.hint) { hint.textContent = t.card.hint; hint.classList.remove('hidden'); }
+    else hint.classList.add('hidden');
+  }
+
+  /* ---- 图片查看器工具栏事件 ---- */
+
+
+  $('img-zoom-in').addEventListener('click', () => imageZoomBy(1.25));
+  $('img-zoom-out').addEventListener('click', () => imageZoomBy(0.8));
+  $('img-zoom-fit').addEventListener('click', () => { const t = tabOf(state.active); if (t && t.image) { t.image.fit = true; applyImageZoom(t); } });
+  $('img-zoom-100').addEventListener('click', () => { const t = tabOf(state.active); if (t && t.image) { t.image.fit = false; t.image.zoom = 1; applyImageZoom(t); } });
+  $('img-open-folder').addEventListener('click', () => {
+    const t = tabOf(state.active);
+    if (!t || !t.image) return;
+    if (t.dropped) { toast('拖入的图片没有磁盘路径，无法定位；请用 Ctrl+O 打开原文件'); return; }
+    openContainingFolder(t.path, t.abs);
+  });
+  $('image-canvas').addEventListener('wheel', (ev) => {
+    if (!ev.ctrlKey) return;
+    ev.preventDefault();
+    imageZoomBy(ev.deltaY < 0 ? 1.15 : 0.87);
+  }, { passive: false });
+  $('image-canvas').addEventListener('dblclick', () => {
+    const t = tabOf(state.active);
+    if (!t || !t.image) return;
+    if (t.image.fit) { t.image.fit = false; t.image.zoom = 1; } else t.image.fit = true;
+    applyImageZoom(t);
+  });
+  new ResizeObserver(() => {
+    const t = tabOf(state.active);
+    if (t && t.image && t.image.fit) applyImageZoom(t);
+  }).observe($('image-canvas'));
+  $('image-view').addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    const t = tabOf(state.active);
+    if (t && t.image) showCtxMenu(ev, { path: t.path, name: t.name, dir: false, dropped: t.dropped, abs: t.abs });
+  });
+
+  /* ---- 标签栏左右翻页 ---- */
+
+  $('tabs-prev').addEventListener('click', () => { $('tabs').scrollBy({ left: -Math.max(120, $('tabs').clientWidth * 0.75), behavior: 'smooth' }); });
+  $('tabs-next').addEventListener('click', () => { $('tabs').scrollBy({ left: Math.max(120, $('tabs').clientWidth * 0.75), behavior: 'smooth' }); });
+  $('tabs').addEventListener('scroll', updateTabsNav);
+  $('tabs').addEventListener('wheel', (ev) => {
+    if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { ev.preventDefault(); $('tabs').scrollLeft += ev.deltaY; }
+  }, { passive: false });
+  new ResizeObserver(() => updateTabsNav()).observe($('tabs'));
+
+  /* ---------------- 自动换行（行号不计折叠行） ----------------
+     textarea 软换行后，用隐藏镜像逐逻辑行测量折行高度，行号栏按该高度撑开，
+     保证行号与文字在深滚动下仍对齐；高亮层同步改为 pre-wrap 同宽折行。 */
+
+  let wrapHeights = null, wrapPrefix = null, wrapVersion = 0, measureTimer = 0;
+  const MEASURE_MAX = 20000;
+
+  function toggleWrap() {
+    const t = tabOf(state.active);
+    if (!t || t.image || t.ext || t.card || t.slice) return;
+    t.wrap = !t.wrap;
+    applyWrap(t);
+    const b = $('wrap-toggle'); if (b) b.classList.toggle('on', t.wrap);
+    if (t.wrap) measureWrap(); else { wrapHeights = null; wrapPrefix = null; wrapVersion++; renderGutter(); }
+  }
+
+  function applyWrap(t) {
+    const on = !!(t && t.wrap && !t.image && !t.ext && !t.card && !t.slice);
+    editor.wrap = on ? 'soft' : 'off';
+    editor.style.whiteSpace = on ? 'pre-wrap' : 'pre';
+    editor.style.overflowWrap = on ? 'break-word' : 'normal';
+    syncHlBox();
+  }
+
+  function measureWrap() {
+    const t = tabOf(state.active);
+    if (!t || !t.wrap || t.image || t.ext || t.card || t.slice) { wrapHeights = null; wrapPrefix = null; return; }
+    const cs = getComputedStyle(editor);
+    const lh = parseFloat(cs.lineHeight) || 22;
+    const padL = parseFloat(cs.paddingLeft) || 0, padR = parseFloat(cs.paddingRight) || 0;
+    const contentW = Math.max(20, editor.clientWidth - padL - padR);
+    const lines = editor.value.split('\n');
+    let mirror = $('wrap-mirror');
+    if (!mirror) { mirror = document.createElement('div'); mirror.id = 'wrap-mirror'; document.body.appendChild(mirror); }
+    mirror.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;';
+    mirror.style.width = contentW + 'px';
+    mirror.style.fontFamily = cs.fontFamily;
+    mirror.style.fontSize = cs.fontSize;
+    mirror.style.lineHeight = cs.lineHeight;
+    mirror.style.letterSpacing = cs.letterSpacing;
+    mirror.style.tabSize = cs.tabSize;
+    mirror.textContent = '';
+    const frag = document.createDocumentFragment();
+    const n = Math.min(lines.length, MEASURE_MAX);
+    const divs = [];
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement('div');
+      d.style.minHeight = lh + 'px';
+      d.textContent = lines[i] === '' ? '\u200b' : lines[i];
+      frag.appendChild(d); divs.push(d);
+    }
+    mirror.appendChild(frag);
+    const heights = new Array(lines.length);
+    for (let i = 0; i < n; i++) heights[i] = divs[i].offsetHeight || lh;
+    if (lines.length > MEASURE_MAX) {
+      const cw = findCharWidth(); const cols = Math.max(1, Math.floor(contentW / cw));
+      for (let i = MEASURE_MAX; i < lines.length; i++) heights[i] = Math.max(1, Math.ceil(lines[i].length / cols)) * lh;
+    }
+    const prefix = new Array(lines.length + 1); prefix[0] = 0;
+    for (let i = 0; i < lines.length; i++) prefix[i + 1] = prefix[i] + heights[i];
+    wrapHeights = heights; wrapPrefix = prefix; wrapVersion++;
+    renderGutter();
+  }
+  function scheduleMeasure() { clearTimeout(measureTimer); measureTimer = setTimeout(measureWrap, 120); }
+
+  /** 第 line 行（0 基）相对内容顶部的像素偏移：换行时用前缀和，否则行高×行号。 */
+  function lineTop(line) {
+    const t = tabOf(state.active);
+    if (t && t.wrap && wrapPrefix && line >= 0 && line < wrapPrefix.length - 1) return wrapPrefix[line];
+    const lh = parseFloat(getComputedStyle(editor).lineHeight) || 22;
+    return line * lh;
+  }
+
+  /* ---------------- 文件外部变动监视 ----------------
+     轮询打开标签的 mtime：本窗口无修改 → 自动刷新；有未保存修改 → 不刷新，标签下提示行提醒。 */
+
+  let watchTimer = 0, watching = false;
+
+  function watchableTabs() {
+    return state.tabs.filter((t) => !t.dropped && !t.slice && !t.gitDeleted && (t.mtime !== undefined));
+  }
+
+  async function pollExternalChanges() {
+    if (watching || !state.serviceOk) return;
+    const tabs = watchableTabs();
+    if (!tabs.length) return;
+    watching = true;
+    try {
+      const r = await api('mtimes', { method: 'POST', body: JSON.stringify({ files: tabs.map((t) => ({ path: t.path, abs: t.abs ? 1 : 0 })) }) });
+      for (const f of (r.files || [])) {
+        const t = tabOf(f.path);
+        if (!t) continue;
+        if (!f.exists) {
+          if (!t.extDeleted) { t.extDeleted = true; t.extChanged = false; renderTabs(); renderExtBanner(); log('文件已在外部删除：' + t.path, true); }
+          continue;
+        }
+        if (t.extDeleted) { t.extDeleted = false; renderTabs(); renderExtBanner(); }
+        const known = Date.parse(t.mtime || '');
+        const now = Date.parse(f.mtime || '');
+        if (!Number.isFinite(now)) continue;
+        if (Number.isFinite(known) && now <= known) continue; // 未变化 / 保存后的陈旧响应
+        t.mtime = f.mtime;
+        if (t.dirty) {
+          if (!t.extChanged) { t.extChanged = true; renderTabs(); renderExtBanner(); log('文件在外部被修改，本窗口有未保存修改，未自动刷新：' + t.path, true); }
+        } else {
+          await reloadTabFromDisk(t);
+        }
+      }
+    } catch { /* 服务暂不可用等，静默 */ }
+    finally { watching = false; }
+  }
+
+  /** 无本地修改时从磁盘重读标签内容（保留滚动位置与光标）。 */
+  async function reloadTabFromDisk(t) {
+    try {
+      if (t.image) {
+        const blob = await fetchImageBlob(t.path, t.abs);
+        const url = URL.createObjectURL(blob);
+        const dim = await imageDims(url);
+        if (!dim) { URL.revokeObjectURL(url); return; }
+        const old = t.image.url;
+        t.image.url = url; t.image.size = blob.size; t.image.w = dim.w; t.image.h = dim.h;
+        if (old) { try { URL.revokeObjectURL(old); } catch { /* ignore */ } }
+        if (state.active === t.path) renderImageTab(t);
+        log('文件外部更新，已刷新图片：' + t.path);
+        return;
+      }
+      const data = await api('read?path=' + encodeURIComponent(t.path) + (t.abs ? '&abs=1' : ''));
+      if (data.mode !== 'full') return; // 变为大文件/二进制，保持现状
+      const active = state.active === t.path;
+      const st = editor.scrollTop, sl = editor.scrollLeft;
+      const selS = editor.selectionStart, selE = editor.selectionEnd;
+      if (t.ext) {
+        const v = extViewerOf(t.ext.id);
+        if (v && v.reload) await v.reload(t);
+        renderTabs();
+        return;
+      } else {
+        t.content = data.content; t.original = data.content; t.dirty = false; t.mtime = data.mtime || t.mtime;
+        if (active) {
+          editor.value = t.content;
+          renderGutter(); renderSyntax(); prepareDiff(t); updateCursor();
+          if (t.wrap) measureWrap();
+          editor.scrollTop = st; editor.scrollLeft = sl; gutter.scrollTop = st;
+          const len = editor.value.length;
+          editor.setSelectionRange(Math.min(selS, len), Math.min(selE, len));
+          syncHlScroll();
+        }
+      }
+      t.extChanged = false; t.extDeleted = false;
+      renderTabs(); renderExtBanner();
+      log('文件外部更新，已自动刷新：' + t.path);
+      toast('已自动刷新外部修改：' + t.name);
+    } catch (e) {
+      log('自动刷新失败 ' + t.path + '：' + e.message, true);
+    }
+  }
+
+  /** 标签栏下方的外部变动提示行（仅当前激活标签有冲突时显示）。 */
+  function renderExtBanner() {
+    const bar = $('ext-banner');
+    if (!bar) return;
+    const t = tabOf(state.active);
+    const show = state.mainMode === 'file' && !!(t && (t.extChanged || t.extDeleted));
+    bar.classList.toggle('hidden', !show);
+    if (!show) { bar.textContent = ''; return; }
+    bar.textContent = '';
+    const msg = document.createElement('span');
+    msg.className = 'ext-msg';
+    msg.textContent = t.extDeleted
+      ? '⚠ ' + t.name + ' 已在外部被删除（本窗口内容仍保留，保存将重新创建该文件）'
+      : '⚠ ' + t.name + ' 已在外部刷新，本窗口有未保存修改，未自动刷新——保存前请留意覆盖风险';
+    bar.appendChild(msg);
+    if (!t.extDeleted) {
+      const reload = document.createElement('button');
+      reload.type = 'button'; reload.className = 'icon-btn txt';
+      reload.textContent = '加载磁盘版本';
+      reload.title = '丢弃本窗口未保存修改，改用磁盘最新内容';
+      reload.addEventListener('click', async () => {
+        if (!window.confirm('丢弃本窗口对 ' + t.name + ' 的未保存修改，加载磁盘最新版本？')) return;
+        t.dirty = false;
+        await reloadTabFromDisk(t);
+      });
+      bar.appendChild(reload);
+    }
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button'; dismiss.className = 'icon-btn txt';
+    dismiss.textContent = '知道了';
+    dismiss.title = '保留本窗口修改，关闭此提示';
+    dismiss.addEventListener('click', () => { t.extChanged = false; t.extDeleted = false; renderTabs(); renderExtBanner(); });
+    bar.appendChild(dismiss);
+  }
+
+  /* ---------------- 语法高亮（零依赖词法着色：按文件类型给文本着色） ----------------
+     实现：与 textarea 精确重叠的只读 <pre> 层着色，textarea 文字透明只留光标；
+     每种语言一组有序规则（注释/字符串/数字/关键字/类型/函数…），合并为单个交替正则一次扫描。 */
+
+  const HL_MAX = 200000; // 超过 200KB 的可编辑文件不着色（分页视图每页 4096 字符始终着色）
+
+  const HL_EXT = {
+    js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript',
+    json: 'json', html: 'html', htm: 'html', css: 'css', md: 'markdown', markdown: 'markdown',
+    rb: 'ruby', py: 'python', rs: 'rust', go: 'go', java: 'java',
+    c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cc: 'cpp', cxx: 'cpp',
+    erl: 'erlang', hrl: 'erlang', lua: 'lua', sh: 'shell', bash: 'shell', cmd: 'shell', bat: 'shell', ps1: 'shell',
+    yml: 'yaml', yaml: 'yaml', toml: 'toml', ini: 'ini', cfg: 'ini', editorconfig: 'ini',
+    sql: 'sql', sol: 'solidity', pl: 'perl', pm: 'perl', php: 'php',
+    env: 'env', gitignore: 'gitignore',
+  };
+
+  // 通用词法片段（规则内一律用非捕获组，避免干扰交替正则的分组序号）
+  const RX = {
+    dq: /"(?:\\.|[^"\\\n])*"/,
+    sq: /'(?:\\.|[^'\\\n])*'/,
+    tq: /`(?:\\.|[^`\\])*`/,
+    num: /\b(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[nN]?\b/,
+    lc: /\/\/[^\n]*/,
+    bc: /\/\*[\s\S]*?(?:\*\/|$)/,
+    hc: /#[^\n]*/,
+    fn: /\b[A-Za-z_$][\w$]*(?=\s*\()/,
+    ty: /\b[A-Z][A-Za-z0-9_]*\b/,
+    pu: /[{}[\]();,.]/,
+    op: /=>|[+\-*\/%=<>!&|^~?:]+/,
+  };
+  const kwRe = (words) => new RegExp('\\b(?:' + words.trim().split(/\s+/).join('|') + ')\\b');
+  const R = (re, cls) => [re.source, cls];
+
+  const KW = {
+    js: 'var let const function return if else for while do switch case default break continue new delete typeof instanceof in of class extends super this null undefined true false async await yield static get set import export from as try catch finally throw void with debugger',
+    jsCtrl: 'if else for while do switch case default break continue return try catch finally throw await yield',
+    ts: 'var let const function return if else for while do switch case default break continue new delete typeof instanceof in of class extends super this null undefined true false async await yield static get set import export from as try catch finally throw void interface type enum namespace declare implements readonly abstract public private protected keyof infer satisfies',
+    py: 'def class return if elif else for while break continue pass import from as with try except finally raise lambda global nonlocal yield assert del in is not and or None True False async await match case self',
+    pyCtrl: 'if elif else for while break continue return try except finally raise yield with match case pass',
+    rb: 'def class module end if elsif else unless while until for do begin rescue ensure raise return yield break next redo retry case when then and or not nil true false self super require require_relative attr_accessor attr_reader attr_writer include extend puts print lambda proc',
+    rbCtrl: 'if elsif else unless while until for do case when then break next return rescue ensure yield',
+    rs: 'fn let mut const static struct enum impl trait for while loop if else match break continue return as in ref move where type use mod pub crate self super unsafe async await dyn box true false Some None Ok Err',
+    rsCtrl: 'if else match for while loop break continue return',
+    go: 'func package import var const type struct interface map chan go defer if else for range switch case default break continue return select fallthrough nil true false make new len cap append copy delete panic recover',
+    goCtrl: 'if else for range switch case default break continue return go defer select',
+    java: 'public private protected class interface enum extends implements abstract final static void int long short byte char float double boolean new return if else for while do switch case default break continue try catch finally throw throws this super null true false import package instanceof synchronized volatile transient native record var sealed permits',
+    javaCtrl: 'if else for while do switch case default break continue return try catch finally throw',
+    c: 'auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while NULL true false',
+    cpp: 'auto break case catch char class const constexpr continue default delete do double else enum explicit extern float for friend goto if inline int long mutable namespace new noexcept operator private protected public return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while nullptr true false override final',
+    cCtrl: 'if else for while do switch case default break continue return goto',
+    erl: 'after and andalso band begin bnot bor bsl bsr bxor case catch cond div end fun if let not of or orelse receive rem try when xor module export import define record include behavior behaviour',
+    lua: 'and break do else elseif end false for function goto if in local nil not or repeat return then true until while self',
+    luaCtrl: 'if then else elseif for while do repeat until break return end',
+    sh: 'if then else elif fi for while until do done case esac in function select time coproc exit return break continue local export readonly declare set unset shift source alias echo cd eval exec trap',
+    sql: 'select from where insert into values update set delete create table alter drop index view join inner left right full outer on as and or not null is in between like order by group having limit offset distinct union all exists case when then else end primary key foreign references default constraint begin commit rollback transaction grant revoke',
+    sol: 'pragma solidity contract library interface struct enum mapping function modifier event constructor return returns if else for while do break continue new delete emit revert require assert memory storage calldata public private internal external pure view payable virtual override immutable constant anonymous indexed address bool string uint int bytes true false',
+    php: 'function class interface trait extends implements abstract final public private protected static var const new return if else elseif foreach for while do switch case default break continue try catch finally throw echo print include require include_once require_once namespace use as instanceof null true false array list isset unset empty global',
+    perl: 'my our local sub if elsif else unless while until for foreach do last next redo return shift unshift push pop splice join split grep map sort keys values each defined undef ref bless package use require no qw qq qx die warn print printf chomp chop length substr index',
+  };
+
+  /** 各语言规则表：按优先级排序，先匹配先着色。 */
+  const HL_DEFS = {};
+  function defLang(id, rules, flags) {
+    HL_DEFS[id] = { re: new RegExp(rules.map((r) => '(' + r[0] + ')').join('|'), flags || 'gm'), cls: rules.map((r) => r[1]) };
+  }
+  const cFamily = (kw, ctrl, extra) => [
+    R(RX.lc, 'comment'), R(RX.bc, 'comment'),
+    ...(extra || []),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(RX.num, 'number'),
+    R(kwRe(ctrl), 'control'), R(kwRe(kw), 'keyword'),
+    R(RX.fn, 'function'), R(RX.ty, 'type'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ];
+  defLang('javascript', cFamily(KW.js, KW.jsCtrl, [R(RX.tq, 'string'), R(/\b(?:true|false|null|undefined|NaN|Infinity)\b/, 'constant')]));
+  defLang('typescript', cFamily(KW.ts, KW.jsCtrl, [R(RX.tq, 'string'), R(/\b(?:true|false|null|undefined|NaN|Infinity)\b/, 'constant'), R(/@[A-Za-z_$][\w$]*/, 'decorator')]));
+  defLang('solidity', cFamily(KW.sol, KW.jsCtrl, [R(RX.tq, 'string')]));
+  defLang('java', cFamily(KW.java, KW.javaCtrl, [R(/@[A-Za-z_]\w*/, 'decorator'), R(/\b(?:true|false|null)\b/, 'constant')]));
+  defLang('c', cFamily(KW.c, KW.cCtrl, [R(/^\s*#\s*\w+[^\n]*/m, 'decorator'), R(/\b(?:NULL|true|false)\b/, 'constant')]));
+  defLang('cpp', cFamily(KW.cpp, KW.cCtrl, [R(/^\s*#\s*\w+[^\n]*/m, 'decorator'), R(/\b(?:nullptr|true|false)\b/, 'constant')]));
+  defLang('go', cFamily(KW.go, KW.goCtrl, [R(RX.tq, 'string'), R(/\b(?:nil|true|false|iota)\b/, 'constant')]));
+  defLang('rust', cFamily(KW.rs, KW.rsCtrl, [
+    R(/#!?\[[^\]\n]*\]/, 'decorator'), R(/\b[a-z_]\w*!/, 'macro'),
+    R(/'(?:\\.|[^\\'])'/, 'string'), R(/'[A-Za-z_]\w*/, 'lifetime'),
+    R(/\b(?:true|false|Some|None|Ok|Err)\b/, 'constant'),
+  ]));
+  defLang('python', [
+    R(RX.hc, 'comment'),
+    R(/"""[\s\S]*?(?:"""|$)/, 'string'), R(/'''[\s\S]*?(?:'''|$)/, 'string'),
+    R(/[fFrRbBuU]{0,2}"(?:\\.|[^"\\\n])*"/, 'string'), R(/[fFrRbBuU]{0,2}'(?:\\.|[^'\\\n])*'/, 'string'),
+    R(/@[\w.]+/, 'decorator'), R(RX.num, 'number'),
+    R(kwRe(KW.pyCtrl), 'control'), R(kwRe(KW.py), 'keyword'),
+    R(/\b(?:None|True|False|self|cls)\b/, 'constant'),
+    R(RX.fn, 'function'), R(RX.ty, 'type'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ]);
+  defLang('ruby', [
+    R(/^=begin[\s\S]*?(?:^=end|$)/m, 'comment'), R(RX.hc, 'comment'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(/:(?:[A-Za-z_]\w*|"(?:\\.|[^"\\\n])*")/, 'atom'),
+    R(/@{1,2}[A-Za-z_]\w*/, 'variable'), R(/\$[A-Za-z_]\w*/, 'variable'),
+    R(RX.num, 'number'), R(kwRe(KW.rbCtrl), 'control'), R(kwRe(KW.rb), 'keyword'),
+    R(/\b(?:nil|true|false|self)\b/, 'constant'),
+    R(RX.fn, 'function'), R(RX.ty, 'type'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ]);
+  defLang('erlang', [
+    R(/%[^\n]*/, 'comment'), R(RX.dq, 'string'),
+    R(kwRe(KW.erl), 'keyword'),
+    R(/\b[A-Z_]\w*/, 'variable'), R(/\b[a-z][\w@]*/, 'atom'),
+    R(RX.num, 'number'),
+    R(RX.fn, 'function'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ]);
+  defLang('lua', [
+    R(/--\[\[[\s\S]*?(?:\]\]|$)/, 'comment'), R(/--[^\n]*/, 'comment'),
+    R(/\[\[[\s\S]*?(?:\]\]|$)/, 'string'), R(RX.dq, 'string'), R(RX.sq, 'string'),
+    R(RX.num, 'number'), R(kwRe(KW.luaCtrl), 'control'), R(kwRe(KW.lua), 'keyword'),
+    R(/\b(?:nil|true|false|self)\b/, 'constant'),
+    R(RX.fn, 'function'), R(RX.ty, 'type'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ]);
+  defLang('shell', [
+    R(RX.hc, 'comment'), R(RX.dq, 'string'), R(RX.sq, 'string'),
+    R(/\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[@*#?$!0-9]/, 'variable'),
+    R(RX.num, 'number'), R(kwRe(KW.sh), 'keyword'),
+    R(RX.fn, 'function'), R(RX.op, 'operator'),
+  ]);
+  defLang('sql', [
+    R(/--[^\n]*/, 'comment'), R(RX.bc, 'comment'),
+    R(RX.sq, 'string'), R(RX.dq, 'string'), R(RX.num, 'number'),
+    R(kwRe(KW.sql), 'keyword'), R(RX.fn, 'function'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ], 'gmi');
+  defLang('php', [
+    R(RX.lc, 'comment'), R(RX.hc, 'comment'), R(RX.bc, 'comment'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(/\$[A-Za-z_]\w*/, 'variable'),
+    R(RX.num, 'number'), R(kwRe(KW.php), 'keyword'),
+    R(RX.fn, 'function'), R(RX.ty, 'type'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ]);
+  defLang('perl', [
+    R(RX.hc, 'comment'), R(/^__[A-Z]+__[\s\S]*$/m, 'comment'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(/[$@%][A-Za-z_]\w*/, 'variable'),
+    R(RX.num, 'number'), R(kwRe(KW.perl), 'keyword'),
+    R(RX.fn, 'function'), R(RX.pu, 'punct'), R(RX.op, 'operator'),
+  ]);
+  defLang('json', [
+    R(/"(?:\\.|[^"\\])*"(?=\s*:)/, 'property'), R(RX.dq, 'string'),
+    R(RX.num, 'number'), R(/\b(?:true|false|null)\b/, 'constant'), R(RX.pu, 'punct'),
+  ]);
+  defLang('yaml', [
+    R(RX.hc, 'comment'), R(/^\s*[\w.-]+(?=\s*:)/m, 'property'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'),
+    R(/[&*][A-Za-z_]\w*/, 'variable'), R(/!![\w/]+/, 'decorator'),
+    R(RX.num, 'number'), R(/\b(?:true|false|null|yes|no|on|off)\b/, 'constant'),
+    R(/^\s*-\s/m, 'marker'),
+  ]);
+  defLang('toml', [
+    R(RX.hc, 'comment'), R(/^\s*\[[^\]\n]+\]/m, 'section'),
+    R(/^\s*[\w.-]+(?=\s*=)/m, 'property'),
+    R(/"""[\s\S]*?(?:"""|$)/, 'string'), R(/'''[\s\S]*?(?:'''|$)/, 'string'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'),
+    R(/\b\d{4}-\d{2}-\d{2}(?:[T ][\d:.+-]+)?\b/, 'number'), R(RX.num, 'number'),
+    R(/\b(?:true|false)\b/, 'constant'),
+  ]);
+  defLang('ini', [
+    R(/[;#][^\n]*/, 'comment'), R(/^\s*\[[^\]\n]+\]/m, 'section'),
+    R(/^\s*[\w.-]+(?=\s*=)/m, 'property'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(RX.num, 'number'),
+    R(/\b(?:true|false|yes|no|on|off)\b/, 'constant'),
+  ]);
+  defLang('env', [
+    R(RX.hc, 'comment'), R(/^\s*(?:export\s+)?[A-Za-z_]\w*(?=\s*=)/m, 'property'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(/\$\{[^}]*\}|\$[A-Za-z_]\w*/, 'variable'), R(RX.num, 'number'),
+  ]);
+  defLang('gitignore', [R(RX.hc, 'comment'), R(/^!.*$/m, 'control'), R(/[*?]/, 'operator')]);
+  defLang('html', [
+    R(/<!--[\s\S]*?(?:-->|$)/, 'comment'), R(/<!DOCTYPE[^>]*>/i, 'decorator'),
+    R(/<\/?[A-Za-z][\w:-]*/, 'tag'), R(/\/?>/, 'tag'),
+    R(/\b[A-Za-z_:][\w:.-]*(?=\s*=)/, 'attr'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'), R(/&[A-Za-z#0-9]+;/, 'constant'),
+  ]);
+  defLang('css', [
+    R(RX.bc, 'comment'), R(/@[\w-]+/, 'keyword'),
+    R(RX.dq, 'string'), R(RX.sq, 'string'),
+    R(/#[0-9a-fA-F]{3,8}\b/, 'number'),
+    R(/[.#][\w-]+|::?[\w-]+/, 'selector'),
+    R(/[\w-]+(?=\s*:)/, 'property'),
+    R(/!important/, 'control'),
+    R(/\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|vmin|vmax|s|ms|deg|fr|ch)?\b/, 'number'),
+    R(RX.pu, 'punct'),
+  ]);
+  defLang('markdown', [
+    R(/^```[\s\S]*?(?:\n```[^\n]*|$)/m, 'code'),
+    R(/^#{1,6}[^\n]*/m, 'heading'),
+    R(/^>[^\n]*/m, 'quote'),
+    R(/^\s*(?:[-*+]|\d+\.)\s/m, 'marker'),
+    R(/^\s*(?:---+|\*\*\*+|___+)\s*$/m, 'marker'),
+    R(/`[^`\n]+`/, 'code'),
+    R(/\*\*[^*\n]+\*\*|__[^_\n]+__/, 'bold'),
+    R(/\*[^*\n]+\*|_[^_\n]+_/, 'italic'),
+    R(/!?\[[^\]\n]*\]\([^)\n]*\)/, 'link'),
+    R(/https?:\/\/[^\s)]+/, 'link'),
+  ]);
+
+  /** 词法扫描 → 着色 HTML（未匹配片段按原样转义输出）。 */
+  function hlHtml(text, lang) {
+    const def = HL_DEFS[lang];
+    if (!def) return esc(text);
+    const re = def.re;
+    re.lastIndex = 0;
+    let out = '';
+    let pos = 0;
+    let m;
+    while ((m = re.exec(text))) {
+      if (m.index > pos) out += esc(text.slice(pos, m.index));
+      let ci = -1;
+      for (let i = 1; i < m.length; i++) { if (m[i] !== undefined) { ci = i - 1; break; } }
+      const c = ci >= 0 ? def.cls[ci] : '';
+      out += c ? '<span class="tk-' + c + '">' + esc(m[0]) + '</span>' : esc(m[0]);
+      pos = m.index + m[0].length;
+      if (!m[0].length) re.lastIndex++;
+    }
+    out += esc(text.slice(pos));
+    return out;
+  }
+
+  /** 当前标签是否着色：超大可编辑文件除外。 */
+  function syntaxLangFor(t) {
+    if (!t) return '';
+    return HL_EXT[extOf(t.name || t.path)] || '';
+  }
+
+  function renderSyntax() {
+    const layer = $('syntax-hl');
+    const t = tabOf(state.active);
+    const lang = syntaxLangFor(t);
+    const val = editor.value;
+    const on = !!lang && state.mainMode === 'file' && val.length <= HL_MAX;
+    editor.classList.toggle('hl-on', on);
+    if (!on) {
+      layer.classList.add('hidden');
+      if (layer._val !== null && layer._val !== undefined) { hlInner(layer).textContent = ''; layer._val = null; }
+      return;
+    }
+    if (layer._val !== val || layer._lang !== lang) {
+      hlInner(layer).innerHTML = hlHtml(val, lang) + '\n';
+      layer._val = val;
+      layer._lang = lang;
+    }
+    layer.classList.remove('hidden');
+    syncHlBox();
+  }
+
+  let hlTimer = 0;
+  function scheduleSyntax() { clearTimeout(hlTimer); hlTimer = setTimeout(renderSyntax, 90); }
 
   /* ---------------- 大文件 / 二进制：只读分页导航 ---------------- */
 
@@ -444,13 +1881,14 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  /* ---------------- 大文件：只读分页导航（HEX 已由 hex-viewer 扩展接管） ---------------- */
+
   function sliceMeta(t) {
     const s = t.slice;
-    const hex = s.mode === 'hex-page';
-    const pageSize = hex ? s.pageBytes : 4096;   // 每页单位数：HEX 按字节，大文本按字符
-    const total = hex ? s.size : s.totalChars;
-    const pages = Math.max(1, Math.ceil((total || 0) / pageSize));
-    return { hex, pageSize, total: total || 0, pages };
+    const pageSize = 4096;   // 大文本每页字符数
+    const total = s.totalChars || 0;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    return { pageSize, total, pages };
   }
 
   /** 渲染分页导航条（在 activateTab / 翻页后调用）。 */
@@ -460,17 +1898,13 @@
     const s = t.slice;
     const m = sliceMeta(t);
     $('pagenav').classList.remove('hidden');
-    $('pn-badge').textContent = m.hex
-      ? 'HEX 只读 · 每行 ' + (s.lineBytes * 2) + ' 个十六进制字符'
-      : '大文件只读 · 每页 4096 字符';
+    $('pn-badge').textContent = '大文件只读 · 每页 ' + m.pageSize + ' 字符';
     const page = Math.floor(s.offset / m.pageSize) + 1;
     $('pn-page').value = String(page);
     $('pn-pages').textContent = String(m.pages);
-    $('pn-offset').value = m.hex ? '0x' + s.offset.toString(16).toUpperCase() : String(s.offset);
-    $('pn-total').textContent = m.hex
-      ? '0x' + m.total.toString(16).toUpperCase() + '（' + formatBytes(m.total) + '）'
-      : m.total.toLocaleString();
-    $('pn-unit').textContent = m.hex ? '字节' : '字符';
+    $('pn-offset').value = String(s.offset);
+    $('pn-total').textContent = m.total.toLocaleString();
+    $('pn-unit').textContent = '字符';
   }
 
   /** 加载分页：target 为 {first|last|rel|page|offset} 之一。 */
@@ -485,11 +1919,27 @@
     else if (target.page !== undefined) pos = (Math.max(1, Math.min(target.page, m.pages)) - 1) * m.pageSize;
     else if (target.offset !== undefined) pos = Math.max(0, Math.min(target.offset, m.total - 1));
     if (pos >= m.total) pos = (m.pages - 1) * m.pageSize;
-    if (m.hex) pos -= pos % m.pageSize; // HEX 对齐页边界
     if (pos === t.slice.offset && !target.force) { renderPageNav(); return; }
     t.slice._busy = true;
     try {
-      const data = await api('read?path=' + encodeURIComponent(t.path) + '&offset=' + pos);
+      if (t.slice.local) {
+        // 拖放标签：本地 File 流式读取，不经过服务端
+        const s = t.slice;
+        const content = await localTextPage(s.file, s.idx, s.enc, pos, m.pageSize);
+        s.offset = pos;
+        s.content = content;
+        t.content = content;
+        if (state.active === t.path) {
+          editor.value = content;
+          renderGutter();
+          renderPageNav();
+          renderSyntax();
+          updateCursor();
+          editor.scrollTop = 0; editor.scrollLeft = 0; gutter.scrollTop = 0;
+        }
+        return;
+      }
+      const data = await api('read?path=' + encodeURIComponent(t.path) + '&offset=' + pos + (t.abs ? '&abs=1' : ''));
       if (data.mode === 'full') return; // 文件变小/变文本了，忽略
       t.slice.offset = data.charStart !== undefined ? data.charStart : data.offset;
       if (data.totalChars) t.slice.totalChars = data.totalChars;
@@ -499,6 +1949,7 @@
         editor.value = data.content;
         renderGutter();
         renderPageNav();
+        renderSyntax();
         updateCursor();
         editor.scrollTop = 0; editor.scrollLeft = 0; gutter.scrollTop = 0;
       }
@@ -516,7 +1967,7 @@
     if (!t || !t.slice) return;
     const m = sliceMeta(t);
     const curPage = String(Math.floor(t.slice.offset / m.pageSize) + 1);
-    const curOff = m.hex ? '0x' + t.slice.offset.toString(16).toUpperCase() : String(t.slice.offset);
+    const curOff = String(t.slice.offset);
     const pgChanged = $('pn-page').value.trim() !== curPage && $('pn-page').value.trim() !== '';
     const offChanged = $('pn-offset').value.trim().toLowerCase() !== curOff.toLowerCase() && $('pn-offset').value.trim() !== '';
     if (prefer === 'page' || (prefer !== 'offset' && pgChanged)) {
@@ -532,6 +1983,444 @@
     }
   }
 
+
+  /* ---------------- Git 源代码管理（仓库识别 / 变更列表 / 历史懒加载） ---------------- */
+
+  async function loadGitStatus(withScm) {
+    try {
+      const [info, status] = await Promise.all([api('git/info'), api('git/status')]);
+      state.git.info = info;
+      const changes = {};
+      (status.changes || []).forEach((c) => { changes[c.path] = c.status; });
+      state.git.changes = changes;
+      state.git.dirStatus = computeDirStatus(changes);
+      state.git.loaded = !!info.isRepo;
+    } catch (e) {
+      state.git.loaded = false;
+      state.git.info = { gitAvailable: false, isRepo: false };
+    }
+    renderTree();
+    if (withScm) renderScmView();
+    const t = tabOf(state.active);
+    if (t && !t.slice && !t.dropped && !t.gitDeleted) prepareDiff(t);
+  }
+
+  async function loadScm() {
+    await loadGitStatus(true);
+    if (state.git.info && state.git.info.isRepo) {
+      state.git.log = [];
+      state.git.logSkip = 0;
+      state.git.logHasMore = false;
+      await loadGitLog(true);
+    } else {
+      renderScmLog();
+    }
+  }
+
+  async function loadGitLog(reset) {
+    if (state.git.logLoading) return;
+    state.git.logLoading = true;
+    try {
+      const r = await api('git/log?skip=' + state.git.logSkip + '&limit=30');
+      const commits = r.commits || [];
+      state.git.log = reset ? commits : state.git.log.concat(commits);
+      state.git.logSkip += commits.length;
+      state.git.logHasMore = !!r.hasMore;
+    } catch (e) {
+      log('加载 git 历史失败：' + e.message, true);
+    } finally {
+      state.git.logLoading = false;
+      renderScmLog();
+    }
+  }
+
+  function fmtGitDate(iso) {
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(iso || ''));
+    return m ? m[1] + ' ' + m[2] : String(iso || '');
+  }
+
+  function renderScmView() {
+    const info = state.git.info;
+    const repo = $('scm-repo');
+    repo.textContent = '';
+    const line = (cls, text) => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = text; repo.appendChild(d); };
+    if (!info) { repo.textContent = '检测中…'; }
+    else if (!info.gitAvailable) { repo.textContent = '未检测到 git 命令（安装 git 并加入 PATH 后点 ↻ 刷新）'; }
+    else if (!info.isRepo) { repo.textContent = '当前工作区不是 git 仓库（在仓库目录内设为工作区即可识别）'; }
+    else {
+      line('scm-branch', '⎇ ' + info.branch + '  ·  ' + (info.headShort || ''));
+      if (info.remote) line('scm-dim', '远程 ' + info.remote);
+      line('scm-dim', '仓库 ' + info.root + (info.prefix ? '（工作区 = ' + info.prefix + '/）' : ''));
+      if (info.userName) line('scm-dim', '提交者 ' + info.userName + (info.userEmail ? ' <' + info.userEmail + '>' : ''));
+    }
+    const box = $('scm-changes');
+    box.textContent = '';
+    const entries = Object.keys(state.git.changes).sort();
+    $('scm-changes-title').textContent = '更改（' + entries.length + '）';
+    if (!entries.length) {
+      const e = document.createElement('div');
+      e.className = 'scm-empty';
+      e.textContent = state.git.loaded ? '工作区干净，没有未提交的变更' : '—';
+      box.appendChild(e);
+    }
+    entries.forEach((p) => {
+      const s = state.git.changes[p];
+      const it = document.createElement('div');
+      it.className = 'scm-item';
+      it.title = (GIT_LABEL[s] || s) + '：' + p + '（点击查看差异）';
+      const badge = document.createElement('span');
+      badge.className = 'scm-badge git-' + s;
+      badge.textContent = GIT_LETTER[s] || 'M';
+      const nm = document.createElement('span');
+      nm.className = 'scm-name git-' + s;
+      nm.textContent = p.split('/').pop();
+      const dir = document.createElement('span');
+      dir.className = 'scm-path';
+      dir.textContent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+      it.append(badge, nm, dir);
+      it.addEventListener('click', () => openGitChange(p, s));
+      box.appendChild(it);
+    });
+    renderScmLog();
+  }
+
+  function renderScmLog() {
+    const box = $('scm-log');
+    box.textContent = '';
+    if (!state.git.info || !state.git.info.isRepo) {
+      const e = document.createElement('div');
+      e.className = 'scm-empty';
+      e.textContent = '—';
+      box.appendChild(e);
+      $('scm-more').classList.add('hidden');
+      return;
+    }
+    if (!state.git.log.length) {
+      const e = document.createElement('div');
+      e.className = 'scm-empty';
+      e.textContent = state.git.logLoading ? '加载中…' : '暂无提交历史';
+      box.appendChild(e);
+    }
+    state.git.log.forEach((c) => {
+      const row = document.createElement('div');
+      row.className = 'scm-commit';
+      row.title = c.hash + '\n' + c.author + ' · ' + fmtGitDate(c.date) + '\n' + c.subject + '\n（点击展开变更文件）';
+      const top = document.createElement('div');
+      top.className = 'scm-commit-top';
+      const hash = document.createElement('span');
+      hash.className = 'scm-hash';
+      hash.textContent = c.short;
+      const subj = document.createElement('span');
+      subj.className = 'scm-subject';
+      subj.textContent = c.subject;
+      top.append(hash, subj);
+      const meta = document.createElement('div');
+      meta.className = 'scm-meta';
+      meta.textContent = c.author + ' · ' + fmtGitDate(c.date);
+      const files = document.createElement('div');
+      files.className = 'scm-commit-files hidden';
+      row.append(top, meta, files);
+      row.addEventListener('click', async () => {
+        if (!files.classList.contains('hidden')) { files.classList.add('hidden'); return; }
+        files.classList.remove('hidden');
+        if (files._loaded) return;
+        files.textContent = '加载中…';
+        try {
+          const r = await api('git/commit?hash=' + encodeURIComponent(c.hash));
+          files.textContent = '';
+          (r.files || []).forEach((f) => {
+            const it = document.createElement('div');
+            it.className = 'scm-item';
+            const badge = document.createElement('span');
+            badge.className = 'scm-badge git-' + f.status;
+            badge.textContent = GIT_LETTER[f.status] || 'M';
+            const nm = document.createElement('span');
+            nm.className = 'scm-name git-' + f.status;
+            nm.textContent = f.path;
+            it.append(badge, nm);
+            it.addEventListener('click', (ev) => { ev.stopPropagation(); openGitChange(f.path, f.status); });
+            files.appendChild(it);
+          });
+          if (!(r.files || []).length) files.textContent = '（该提交未涉及工作区内的文件）';
+          files._loaded = true;
+        } catch (e) {
+          files.textContent = '加载失败：' + e.message;
+        }
+      });
+      box.appendChild(row);
+    });
+    $('scm-more').classList.toggle('hidden', !state.git.logHasMore);
+  }
+
+  /** 点击变更文件：删除文件读 HEAD 基线（只读），其余打开工作区文件并定位首处差异。 */
+  async function openGitChange(path, status) {
+    if (status === 'deleted') { await openGitDeleted(path); return; }
+    await openFile(path);
+    const t = tabOf(path);
+    if (t) {
+      await prepareDiff(t);
+      revealFirstChange(t);
+    }
+  }
+
+  /** 打开已删除文件：显示 HEAD 原版本（只读），整文件标红。 */
+  async function openGitDeleted(path) {
+    const existing = tabOf(path);
+    if (existing) { activateTab(path); return; }
+    try {
+      const r = await api('git/show?path=' + encodeURIComponent(path));
+      if (!r.exists) { toast('该文件在 HEAD 中不存在：' + path); return; }
+      const baseLines = splitLines(r.content);
+      const t = {
+        path, name: path.split('/').pop(), content: r.content, original: r.content, dirty: false, gitDeleted: true,
+        diff: {
+          status: 'deleted', base: r.content, baseLines, curLines: [],
+          ops: [], hunks: [{ kind: 'del', curStart: 0, curEnd: 0, baseStart: 0, baseEnd: baseLines.length, delLeft: baseLines.length }],
+          markers: {}, _content: r.content, _status: 'deleted', _v: ++diffSeq,
+        },
+      };
+      // 整文件删除：每一行都挂红色删除标记
+      for (let i = 0; i < baseLines.length; i++) t.diff.markers[i] = { types: { del: true }, hunks: [0] };
+      if (r.encoding) t.encoding = r.encoding;
+      state.tabs.push(t);
+      activateTab(path);
+      persistTabs();
+      log('打开已删除文件（HEAD 基线，只读）' + path);
+      toast('已删除文件：' + t.name + '（显示 HEAD 原版本，只读）');
+    } catch (e) {
+      toast('打开失败：' + e.message);
+      log('打开已删除文件失败 ' + path + '：' + e.message, true);
+    }
+  }
+
+  /* ---------------- 行级差异（绿增 / 红删 / 黄改）与版本对比 ---------------- */
+
+  let diffSeq = 0;
+  function splitLines(s) { return String(s == null ? '' : s).length ? String(s).split('\n') : []; }
+
+  /** Myers 差分（贪心 + 回溯）；输入为裁剪公共前后缀后的中段行数组。 */
+  function myersDiff(a, b) {
+    const N = a.length, M = b.length, MAX = N + M;
+    const off = MAX;
+    const v = new Int32Array(2 * MAX + 2);
+    const trace = [];
+    let found = false;
+    for (let d = 0; d <= MAX && !found; d++) {
+      trace.push(v.slice());
+      for (let k = -d; k <= d; k += 2) {
+        let x;
+        if (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) x = v[off + k + 1];
+        else x = v[off + k - 1] + 1;
+        let y = x - k;
+        while (x < N && y < M && a[x] === b[y]) { x++; y++; }
+        v[off + k] = x;
+        if (x >= N && y >= M) { found = true; break; }
+      }
+    }
+    const ops = [];
+    let x = N, y = M;
+    for (let d = trace.length - 1; d >= 0; d--) {
+      const vv = trace[d];
+      const k = x - y;
+      let prevK;
+      if (k === -d || (k !== d && vv[off + k - 1] < vv[off + k + 1])) prevK = k + 1;
+      else prevK = k - 1;
+      const prevX = vv[off + prevK];
+      const prevY = prevX - prevK;
+      while (x > prevX && y > prevY) { ops.push({ t: 'eq' }); x--; y--; }
+      if (d > 0) {
+        if (x === prevX) { ops.push({ t: 'ins', b: y - 1 }); y--; }
+        else { ops.push({ t: 'del', a: x - 1 }); x--; }
+      }
+    }
+    ops.reverse();
+    return ops;
+  }
+
+  /** 计算行级差异：ops[i] = eq/add/mod（当前文件每行）；hunks 供对比模态定位。 */
+  function computeLineDiff(baseText, curText) {
+    const a = splitLines(baseText), b = splitLines(curText);
+    let pre = 0;
+    while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+    let suf = 0;
+    while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+    const am = a.slice(pre, a.length - suf), bm = b.slice(pre, b.length - suf);
+    const ops = new Array(b.length).fill('eq');
+    const hunks = [];
+    if (am.length || bm.length) {
+      let steps;
+      if (am.length + bm.length > 1500) {
+        // 超大中段：整段视为修改（避免 Myers 轨迹内存膨胀）
+        steps = [];
+        for (let i = 0; i < am.length; i++) steps.push({ t: 'del', a: i });
+        for (let i = 0; i < bm.length; i++) steps.push({ t: 'ins', b: i });
+      } else {
+        steps = myersDiff(am, bm);
+      }
+      let i = 0, cb = pre;
+      while (i < steps.length) {
+        if (steps[i].t === 'eq') { cb++; i++; continue; }
+        let j = i;
+        const dels = [], inss = [];
+        while (j < steps.length && steps[j].t !== 'eq') {
+          if (steps[j].t === 'del') dels.push(pre + steps[j].a);
+          else inss.push(pre + steps[j].b);
+          j++;
+        }
+        const paired = Math.min(dels.length, inss.length);
+        for (let k = 0; k < paired; k++) ops[inss[k]] = 'mod';
+        for (let k = paired; k < inss.length; k++) ops[inss[k]] = 'add';
+        const kind = dels.length && inss.length ? 'mod' : (inss.length ? 'add' : 'del');
+        hunks.push({
+          kind,
+          baseStart: dels.length ? dels[0] : (inss.length ? inss[0] : cb),
+          baseEnd: dels.length ? dels[dels.length - 1] + 1 : (inss.length ? inss[inss.length - 1] + 1 : cb),
+          curStart: inss.length ? inss[0] : cb,
+          curEnd: inss.length ? inss[inss.length - 1] + 1 : cb,
+          delLeft: dels.length - paired,
+        });
+        cb += inss.length;
+        i = j;
+      }
+    }
+    return { ops, hunks, baseLines: a, curLines: b };
+  }
+
+  /** 行号旁标记：add/mod 按行；删除挂在删除处后一行（红色 −）。 */
+  function buildMarkers(d) {
+    const m = {};
+    const ensure = (i) => (m[i] = m[i] || { types: {}, hunks: [] });
+    d.ops.forEach((op, i) => { if (op === 'add' || op === 'mod') ensure(i).types[op] = true; });
+    d.hunks.forEach((h, hi) => {
+      const s = h.curStart, e = Math.max(h.curEnd, h.curStart + 1);
+      for (let i = s; i < e && i < d.curLines.length; i++) { const en = ensure(i); if (!en.hunks.includes(hi)) en.hunks.push(hi); }
+      if (h.kind === 'del' || h.delLeft > 0) {
+        const line = Math.min(h.curStart, Math.max(0, d.curLines.length - 1));
+        const en = ensure(line);
+        en.types.del = true;
+        if (!en.hunks.includes(hi)) en.hunks.push(hi);
+      }
+    });
+    return m;
+  }
+
+  /** 为当前标签准备行级 diff（基线 = git show HEAD:path）。 */
+  async function prepareDiff(t) {
+    if (!t || t.slice || t.dropped || t.gitDeleted || t.image || t.ext || t.card) return;
+    if (!state.git.loaded || !state.git.info || !state.git.info.isRepo) {
+      if (t.diff) { t.diff = null; if (state.active === t.path) renderGutter(); }
+      return;
+    }
+    const status = state.git.changes[t.path];
+    if (!status) {
+      if (t.diff) { t.diff = null; if (state.active === t.path) renderGutter(); }
+      return;
+    }
+    if (t.diff && t.diff._content === t.content && t.diff._status === status) return;
+    try {
+      let base = '';
+      if (status !== 'added') {
+        const r = await api('git/show?path=' + encodeURIComponent(t.path));
+        if (r.exists && r.binary) {
+          t.diff = { status, ops: [], hunks: [], binary: true, _content: t.content, _status: status, _v: ++diffSeq };
+          if (state.active === t.path) renderGutter();
+          return;
+        }
+        if (r.exists) base = r.content;
+      }
+      const d = computeLineDiff(base, t.content);
+      d.status = status;
+      d.base = base;
+      d._content = t.content;
+      d._status = status;
+      d._v = ++diffSeq;
+      d.markers = buildMarkers(d);
+      t.diff = d;
+      if (state.active === t.path) renderGutter();
+    } catch (e) {
+      log('差异计算失败 ' + t.path + '：' + e.message, true);
+    }
+  }
+
+  let diffTimer = 0;
+  function scheduleDiff() {
+    clearTimeout(diffTimer);
+    diffTimer = setTimeout(() => { const t = tabOf(state.active); if (t) prepareDiff(t); }, 350);
+  }
+
+  function revealFirstChange(t) {
+    if (!t || !t.diff || !t.diff.markers) return;
+    const lines = Object.keys(t.diff.markers).map(Number).sort((a, b) => a - b);
+    if (!lines.length) return;
+    const lh = parseFloat(getComputedStyle(editor).lineHeight) || 22;
+    editor.scrollTop = Math.max(0, lineTop(Math.max(0, lines[0] - 2)));
+    gutter.scrollTop = editor.scrollTop;
+    syncHlScroll();
+  }
+
+  /* ---------------- 版本对比模态（原版本 / 新版本 双按钮切换） ---------------- */
+
+  const diffState = { t: null, hunk: 0, side: 'new' };
+
+  function openDiffModal(t, hi) {
+    if (!t || !t.diff || !t.diff.hunks || !t.diff.hunks.length) { toast('该文件没有可对比的行级差异'); return; }
+    diffState.t = t;
+    diffState.hunk = Math.max(0, Math.min(hi || 0, t.diff.hunks.length - 1));
+    diffState.side = t.gitDeleted ? 'old' : 'new';
+    $('diff-modal').classList.remove('hidden');
+    renderDiffModal();
+  }
+
+  function renderDiffModal() {
+    const t = diffState.t;
+    if (!t || !t.diff) return;
+    const d = t.diff, h = d.hunks[diffState.hunk];
+    const old = diffState.side === 'old';
+    $('diff-old').classList.toggle('active', old);
+    $('diff-new').classList.toggle('active', !old);
+    $('diff-title').textContent = t.name + ' · ' + (h.kind === 'add' ? '新增' : h.kind === 'del' ? '删除' : '修改') + '（第 ' + (diffState.hunk + 1) + '/' + d.hunks.length + ' 处）';
+    const view = $('diff-view');
+    view.textContent = '';
+    const CTX = 3;
+    const lines = old ? d.baseLines : d.curLines;
+    let start, end;
+    if (old) {
+      const anchor = h.kind === 'add' ? h.baseStart : h.baseStart;
+      start = Math.max(0, anchor - CTX);
+      end = Math.min(lines.length, (h.kind === 'add' ? h.baseStart : h.baseEnd) + CTX);
+    } else {
+      start = Math.max(0, h.curStart - CTX);
+      end = Math.min(lines.length, Math.max(h.curEnd, h.curStart + 1) + CTX);
+      if (h.kind === 'del') end = Math.min(lines.length, h.curStart + CTX);
+    }
+    for (let i = start; i < end; i++) {
+      const row = document.createElement('div');
+      let cls = 'ctx';
+      if (old) {
+        if (h.kind !== 'add' && i >= h.baseStart && i < h.baseEnd) cls = h.kind === 'del' ? 'del' : 'mod';
+      } else {
+        const op = d.ops[i];
+        if (op === 'add') cls = 'add';
+        else if (op === 'mod') cls = 'mod';
+      }
+      row.className = 'diff-line ' + cls;
+      const ln = document.createElement('span');
+      ln.className = 'diff-ln';
+      ln.textContent = i + 1;
+      row.appendChild(ln);
+      row.appendChild(document.createTextNode(lines[i] === undefined ? '' : lines[i]));
+      view.appendChild(row);
+    }
+    if (!view.childNodes.length) {
+      const e = document.createElement('div');
+      e.className = 'diff-line ctx';
+      e.textContent = '（该版本此处无内容）';
+      view.appendChild(e);
+    }
+    $('diff-tip').textContent = old
+      ? '原版本 = HEAD 基线（git show HEAD:' + t.path + '）· 红=删除 黄=修改'
+      : '新版本 = 当前工作区内容' + (t.dirty ? '（含未保存修改）' : '') + ' · 绿=新增 黄=修改';
+  }
 
   /* ---------------- 文件操作 ---------------- */
 
@@ -618,6 +2507,18 @@
     }
   }
 
+  /** 打开所在文件夹：在系统资源管理器中定位并选中该文件（Windows explorer /select）。 */
+  async function openContainingFolder(p, abs) {
+    try {
+      await api('open', { method: 'POST', body: JSON.stringify({ path: p, select: 1, ...(abs ? { abs: 1 } : {}) }) });
+      log('已在系统资源管理器中定位文件 ' + p);
+      toast('已在资源管理器中定位文件');
+    } catch (e) {
+      toast(e.message);
+      log('打开所在文件夹失败 ' + p + '：' + e.message, true);
+    }
+  }
+
   function showCtxMenu(ev, item) {
     const menu = $('ctxmenu');
     menu.textContent = '';
@@ -632,9 +2533,13 @@
         ]
       : [
           { label: '打开', fn: () => openFile(item.path) },
-          { label: '重命名…', fn: () => renamePath(item.path) },
-          { label: '删除（回收站）', fn: () => deletePath(item.path) },
+          ...(item.dropped ? [] : [
+            { label: '打开所在文件夹', fn: () => openContainingFolder(item.path, item.abs) },
+            { label: '重命名…', fn: () => renamePath(item.path) },
+            { label: '删除（回收站）', fn: () => deletePath(item.path) },
+          ]),
         ];
+    acts.push(...extCtxItems(item)); // 扩展贡献（svg-board：新建/在画板中打开等，激活后出现）
     acts.forEach((a) => {
       const mi = document.createElement('div');
       mi.className = 'menu-item';
@@ -697,6 +2602,8 @@
     renderTabs();
     applyMainMode();
     await refreshTree();
+    state.git = { info: null, changes: {}, dirStatus: {}, loaded: false, log: [], logSkip: 0, logHasMore: false, logLoading: false };
+    loadGitStatus(true);
     await restoreSession();
     renderState.path = loadLs(wsKey('studio-render-path'), '') || '';
     await loadRenderView();
@@ -1395,7 +3302,7 @@
     $('picker-title').textContent = pickerTarget === 'chat' ? '选择要在对话视图打开的文件' : '选择要渲染的文件';
     $('picker-tip').textContent = '来自当前工作区 ' + (state.ws.current || '') + ' 的 .md / .html 文件';
     $('picker-modal').classList.remove('hidden');
-    api('tree').then((data) => {
+    api('tree?recursive=1').then((data) => {
       const files = collectRenderFiles(data.tree, '', []).sort((a, b) => a.name.localeCompare(b.name));
       list.textContent = '';
       if (!files.length) {
@@ -1713,9 +3620,19 @@
     renderTabs();
   }
 
-  /** 主区在文件编辑器与页面之间切换。 */
+  /** 主区在文件编辑器（含图片/画板专属视图）与页面之间切换。 */
   function applyMainMode() {
     renderMainPages();
+    const at = tabOf(state.active);
+    const showImg = state.mainMode === 'file' && !!(at && at.image);
+    const showExt = state.mainMode === 'file' && !!(at && at.ext);
+    const showCard = state.mainMode === 'file' && !!(at && at.card);
+    $('image-view').classList.toggle('hidden', !showImg);
+    $('card-view').classList.toggle('hidden', !showCard);
+    // 扩展面板：全部收起，仅显示当前标签所属扩展的面板
+    document.querySelectorAll('#editor-body [data-ext-panel]').forEach((p) => {
+      p.classList.toggle('hidden', !(showExt && at && at.ext && p.dataset.extPanel === at.ext.id));
+    });
     if (state.mainMode === 'page' && state.zoneActive.main) {
       showEditor(false);
       $('editor-empty').classList.add('hidden');
@@ -1723,7 +3640,8 @@
       $('page-host').classList.add('hidden');
       zonePages('main').forEach((id) => pageNode(id).classList.add('hidden'));
       if (state.tabs.length && state.active) {
-        showEditor(true);
+        showEditor(!showImg && !showExt && !showCard);
+        if (showImg || showExt || showCard) $('editor-empty').classList.add('hidden');
       } else {
         showEditor(false);
         $('editor-empty').classList.toggle('hidden', false);
@@ -1834,6 +3752,7 @@
     }
     ensurePageVisible(pageId);
     if (pageId === 'run') loadRuntimes(false);
+    if (pageId === 'scm') loadScm();
   }
 
   /** 兼容层：底栏页签切换 / 三个区域折叠开关。 */
@@ -1910,15 +3829,19 @@
 
   /* ---------------- 搜索（按文件名） ---------------- */
 
-  function doSearch() {
-    const q = $('search-input').value.trim().toLowerCase();
+  async function doSearch() {
+    const q = $('search-input').value.trim();
     const box = $('search-results');
     box.textContent = '';
     if (!q) return;
-    const flat = [];
-    const walk = (nodes) => (nodes || []).forEach((n) => { if (n.dir) walk(n.children); else flat.push(n.path); });
-    walk(state.tree);
-    const hits = flat.filter((p) => p.toLowerCase().includes(q));
+    let hits = [];
+    try {
+      const r = await api('find?name=' + encodeURIComponent(q));
+      hits = (r.paths || []).map((x) => x.path);
+    } catch (e) {
+      log('搜索失败：' + e.message, true);
+      return;
+    }
     hits.slice(0, 50).forEach((p) => {
       const row = document.createElement('div');
       row.className = 'row';
@@ -1932,6 +3855,289 @@
       box.appendChild(row);
     });
     log('搜索 "' + q + '"：' + hits.length + ' 个结果');
+  }
+
+  /* ---------------- 查找 / 替换（当前文件，Ctrl+F / Ctrl+H） ---------------- */
+
+  const findState = {
+    open: false,          // 查找会话是否由快捷键唤起（再按同一快捷键返回原面板）
+    replaceMode: false,   // 替换行是否展开
+    caseSensitive: false,
+    matches: [],          // [{start, end}]，基于 editor.value（只读分页视图为当前页）
+    index: -1,
+    prevLeft: '',         // 唤起前左栏激活页，关闭时还原
+    prevHidden: false,    // 唤起前左栏是否折叠
+  };
+  const FIND_MAX = 100000;
+
+  let findCharW = 0;
+  function findCharWidth() {
+    if (findCharW) return findCharW;
+    const cs = getComputedStyle(editor);
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = cs.fontSize + ' ' + cs.fontFamily;
+    findCharW = ctx.measureText('M').width || 8;
+    return findCharW;
+  }
+
+  /** 高亮层内容容器：外层只负责定位与裁剪，内层承载文字并用 transform 跟随滚动。 */
+  function hlInner(layer) {
+    if (!layer._inner || layer._inner.parentElement !== layer) {
+      layer.textContent = '';
+      const inner = document.createElement('div');
+      inner.className = 'hl-inner';
+      layer.appendChild(inner);
+      layer._inner = inner;
+    }
+    return layer._inner;
+  }
+
+  /** 高亮层几何 / 字体与 textarea 精确对齐（尺寸变化时由 ResizeObserver 重调）。 */
+  function syncHlBox() {
+    const cs = getComputedStyle(editor);
+    const r = editor.getBoundingClientRect();
+    const base = $('editor-main').getBoundingClientRect();
+    for (const hl of [$('syntax-hl'), $('find-hl')]) {
+      hl.style.left = (r.left - base.left) + 'px';
+      hl.style.top = (r.top - base.top) + 'px';
+      hl.style.width = r.width + 'px';
+      hl.style.height = r.height + 'px';
+      const inner = hlInner(hl);
+      inner.style.fontFamily = cs.fontFamily;
+      inner.style.fontSize = cs.fontSize;
+      inner.style.lineHeight = cs.lineHeight;
+      inner.style.letterSpacing = cs.letterSpacing;
+      inner.style.padding = cs.padding;
+      inner.style.tabSize = cs.tabSize;
+      const at = tabOf(state.active);
+      const on = !!(at && at.wrap && !at.image && !at.ext && !at.card && !at.slice);
+      // 换行时层宽须用 clientWidth（扣除纵向滚动条），否则折行点比 textarea 宽出一个滚动条、深滚动漂移
+      hl.style.width = (on ? editor.clientWidth : r.width) + 'px';
+      inner.style.whiteSpace = on ? 'pre-wrap' : 'pre';
+      inner.style.overflowWrap = on ? 'break-word' : 'normal';
+      inner.style.width = on ? '100%' : 'max-content';
+      inner.style.boxSizing = on ? 'border-box' : 'content-box';
+    }
+    syncHlScroll();
+  }
+
+  /** 滚动同步：内容层直接按 textarea 滚动量平移。
+   *  不用 scrollTop（会被各层自身 scrollHeight 钳位，长文件深滚动时与光标漂移）。 */
+  function syncHlScroll() {
+    const x = editor.scrollLeft, y = editor.scrollTop;
+    for (const id of ['syntax-hl', 'find-hl']) {
+      const inner = $(id)._inner;
+      if (inner) inner.style.transform = 'translate(' + (-x) + 'px,' + (-y) + 'px)';
+    }
+  }
+
+  /** 渲染查找高亮层：全部匹配淡色底纹，当前匹配亮色底纹（>2000 个时只画当前匹配）。
+   *  焦点在查找框时 textarea 原生选区不可见，靠本层让用户看到匹配位置。 */
+  function renderFindHighlight() {
+    const hl = $('find-hl');
+    const st = findState;
+    const t = tabOf(state.active);
+    if (!st.open || !st.matches.length || !t || t.image || t.ext || t.card || state.mainMode !== 'file') {
+      hl.classList.add('hidden');
+      if (hl._val !== null && hl._val !== undefined) { hlInner(hl).textContent = ''; hl._val = null; }
+      return;
+    }
+    const val = editor.value;
+    const sig = st.index + ':' + st.matches.length + ':' + st.caseSensitive;
+    if (hl._val !== val || hl._sig !== sig) {
+      const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      let html = '';
+      let pos = 0;
+      const put = (m, cur) => {
+        html += esc(val.slice(pos, m.start)) + '<mark' + (cur ? ' class="cur"' : '') + '>' + esc(val.slice(m.start, m.end)) + '</mark>';
+        pos = m.end;
+      };
+      if (st.matches.length <= 2000) st.matches.forEach((m, i) => put(m, i === st.index));
+      else if (st.index >= 0) put(st.matches[st.index], true);
+      html += esc(val.slice(pos));
+      hlInner(hl).innerHTML = html;
+      hl._val = val;
+      hl._sig = sig;
+    }
+    hl.classList.remove('hidden');
+    syncHlBox();
+  }
+
+  /** 选中并滚动到第 idx 个匹配（焦点保留在查找框，选区以灰色高亮显示）。 */
+  function revealMatch(idx) {
+    const m = findState.matches[idx];
+    if (!m) return;
+    editor.setSelectionRange(m.start, m.end);
+    if (editor.clientHeight > 0) {
+      const lh = parseFloat(getComputedStyle(editor).lineHeight) || 19;
+      const before = editor.value.slice(0, m.start);
+      const line = before.split('\n').length - 1;
+      const col = m.start - (before.lastIndexOf('\n') + 1);
+      const top = lineTop(line);
+      if (top < editor.scrollTop + lh || top > editor.scrollTop + editor.clientHeight - 2 * lh) {
+        editor.scrollTop = Math.max(0, top - editor.clientHeight / 2);
+      }
+      const x = col * findCharWidth();
+      if (x < editor.scrollLeft || x > editor.scrollLeft + editor.clientWidth - 60) {
+        editor.scrollLeft = Math.max(0, x - editor.clientWidth / 2);
+      }
+      gutter.scrollTop = editor.scrollTop;
+      syncHlScroll();
+    }
+    updateCursor();
+    renderFindHighlight();
+  }
+
+  function updateFindCount() {
+    const el = $('find-count');
+    const t = tabOf(state.active);
+    if (!t || t.image || t.ext || t.card || state.mainMode !== 'file') { el.textContent = '未打开文件'; return; }
+    if (!$('find-input').value) { el.textContent = '输入以查找'; return; }
+    const n = findState.matches.length;
+    const suffix = t.slice ? '（当前页内）' : '';
+    el.textContent = n
+      ? (findState.index + 1) + ' / ' + (n >= FIND_MAX ? FIND_MAX + '+' : n) + suffix
+      : '无结果' + suffix;
+  }
+
+  /** 重新计算全部匹配；选中最靠近光标（向后）的一个；reveal 为真时滚动定位。 */
+  function findRefresh(reveal) {
+    const st = findState;
+    st.matches = [];
+    st.index = -1;
+    const q = $('find-input').value;
+    const t = tabOf(state.active);
+    if (q && t && !t.image && !t.ext && !t.card && state.mainMode === 'file') {
+      const hay = st.caseSensitive ? editor.value : editor.value.toLowerCase();
+      const needle = st.caseSensitive ? q : q.toLowerCase();
+      let i = hay.indexOf(needle);
+      while (i !== -1 && st.matches.length < FIND_MAX) {
+        st.matches.push({ start: i, end: i + needle.length });
+        i = hay.indexOf(needle, i + needle.length);
+      }
+    }
+    if (st.matches.length) {
+      const from = editor.selectionStart || 0;
+      let idx = st.matches.findIndex((m) => m.start >= from);
+      if (idx === -1) idx = 0;
+      st.index = idx;
+      if (reveal) revealMatch(idx);
+    }
+    updateFindCount();
+    if (!reveal) renderFindHighlight();
+  }
+
+  /** 下一个 / 上一个匹配（循环）。 */
+  function findStep(dir) {
+    const st = findState;
+    if (!st.matches.length) { findRefresh(true); if (!st.matches.length) return; }
+    st.index = (st.index + dir + st.matches.length) % st.matches.length;
+    revealMatch(st.index);
+    updateFindCount();
+  }
+
+  function setReplaceMode(on) {
+    findState.replaceMode = on;
+    $('replace-row').classList.toggle('hidden', !on);
+    $('replace-actions').classList.toggle('hidden', !on);
+    $('find-replace-toggle').classList.toggle('on', on);
+  }
+
+  /** 替换当前匹配并跳到下一个（从替换点之后继续，避免替换文本含查找词时原地打转）。 */
+  function replaceOne() {
+    const t = tabOf(state.active);
+    if (!t || state.mainMode !== 'file') { toast('请先在编辑器中打开一个文件'); return; }
+    if (t.slice) { toast('当前为只读分页视图，不支持替换'); return; }
+    if (!findState.matches.length) { toast('没有可替换的匹配'); return; }
+    if (findState.index < 0) findState.index = 0;
+    const m = findState.matches[findState.index];
+    editor.setRangeText($('replace-input').value, m.start, m.end, 'end');
+    markDirty();
+    findRefresh(true);
+    $('replace-input').focus();
+  }
+
+  /** 全部替换：倒序逐个 setRangeText，保留原生撤销栈。 */
+  function replaceAll() {
+    const t = tabOf(state.active);
+    if (!t || state.mainMode !== 'file') { toast('请先在编辑器中打开一个文件'); return; }
+    if (t.slice) { toast('当前为只读分页视图，不支持替换'); return; }
+    if (!findState.matches.length) { toast('没有可替换的匹配'); return; }
+    const rep = $('replace-input').value;
+    const n = findState.matches.length;
+    for (let i = n - 1; i >= 0; i--) {
+      const m = findState.matches[i];
+      editor.setRangeText(rep, m.start, m.end, 'preserve');
+    }
+    markDirty();
+    findRefresh(false);
+    toast('已替换 ' + n + ' 处');
+    log('替换 "' + $('find-input').value + '" → "' + rep + '"：' + n + ' 处（' + t.path + '）');
+    $('replace-input').focus();
+  }
+
+  /** 搜索面板当前是否可见（页面可被移到任意区域）。 */
+  function searchPanelVisible() {
+    const node = pageNode('search');
+    if (!node || node.classList.contains('hidden')) return false;
+    const zone = state.dock.search;
+    if (zone === 'left') return !$('sidebar').classList.contains('hidden');
+    if (zone === 'right') return !$('sidebar-right').classList.contains('hidden');
+    if (zone === 'bottom') return !$('panel').classList.contains('hidden');
+    return state.mainMode === 'page' && state.zoneActive.main === 'search';
+  }
+
+  /** Ctrl+F / Ctrl+H 入口：唤起搜索面板并聚焦查找框；同一快捷键再按一次返回原面板。
+   *  已打开时 Ctrl+F ↔ Ctrl+H 互按：在查找 / 替换模式间切换，不关闭面板。 */
+  function openFindReplace(withReplace) {
+    if (findState.open && searchPanelVisible()) {
+      if (withReplace !== findState.replaceMode) {
+        setReplaceMode(withReplace);
+        $(withReplace ? 'replace-input' : 'find-input').focus();
+        return;
+      }
+      closeFind();
+      return;
+    }
+    findState.prevLeft = state.zoneActive.left;
+    findState.prevHidden = $('sidebar').classList.contains('hidden');
+    findState.open = true;
+    setReplaceMode(withReplace);
+    ensurePageVisible('search');
+    // 编辑器已有选区（单行）时自动带入查找框
+    if (state.mainMode === 'file' && tabOf(state.active)) {
+      const sel = editor.value.slice(editor.selectionStart, editor.selectionEnd);
+      if (sel && !sel.includes('\n')) $('find-input').value = sel;
+      findRefresh(true);
+    } else updateFindCount();
+    $('find-input').focus();
+    $('find-input').select();
+    renderFindHighlight();
+  }
+
+  /** 关闭查找会话：左栏还原到唤起前的面板，焦点交回编辑器。 */
+  function closeFind() {
+    findState.open = false;
+    renderFindHighlight();
+    if (state.dock.search === 'left') {
+      const prev = findState.prevLeft;
+      const ok = prev && prev !== 'search' && PAGES[prev] && state.dock[prev] === 'left';
+      state.zoneActive.left = ok ? prev : 'explorer';
+      renderDocks();
+      if (findState.prevHidden) showZone('left', false);
+    }
+    if (state.active && state.mainMode === 'file') { editor.focus(); updateCursor(); }
+  }
+
+  /** Ctrl+F1 截图兑底触发：全局热键注册成功时按键被系统直接消费（不会走到这里）；
+   *  热键被占用/未注册时经 /api/screencut 触发（exe 内置，node 版代理到截图助手）。 */
+  async function triggerScreencut() {
+    try {
+      await api('screencut', { method: 'POST', body: JSON.stringify({ action: 'trigger' }) });
+      toast('截图已触发：拖动框选区域，松开完成（Esc / 右键取消）');
+    } catch (e) {
+      toast('截图不可用：' + e.message);
+    }
   }
 
   /* ---------------- 运行和调试 ---------------- */
@@ -2045,7 +4251,7 @@
     consoleBlock('$ ' + (rt ? rt.label : rtName) + '  ' + state.active, 'cmd');
     consoleBlock('──────────', 'sep');
     try {
-      const r = await api('run', { method: 'POST', body: JSON.stringify({ path: state.active, runtime: rtName }) });
+      const r = await api('run', { method: 'POST', body: JSON.stringify({ path: state.active, runtime: rtName, ...(tabOf(state.active)?.abs ? { abs: 1 } : {}) }) });
       if (r.ran === false) {
         consoleBlock('编译失败：', 'e');
         if (r.stderr) consoleBlock(r.stderr, 'e');
@@ -2665,19 +4871,20 @@
   }
 
   /** 代码库列表：manifest.library 各目录渲染成树（点击文件 → 主区编辑）。 */
-  function renderCourseLib() {
+  async function renderCourseLib() {
     const m = state.manifest;
     const box = $('course-lib');
     box.textContent = '';
     if (!m) return;
     const dirs = m.library && m.library.length ? m.library : (m.sandbox && m.sandbox.dir ? [m.sandbox.dir] : []);
-    dirs.forEach((dir) => {
+    for (const dir of dirs) {
       const head = document.createElement('div');
       head.className = 'course-lib-head';
       head.textContent = dir;
       head.title = '代码库目录：' + dir;
       box.appendChild(head);
-      const nodes = findTreeNodes(state.tree, dir);
+      let nodes = null;
+      try { const d = await api('tree?path=' + encodeURIComponent(dir) + '&recursive=1'); nodes = d.tree; } catch { nodes = null; }
       if (nodes) buildNodes(box, nodes, false);
       else {
         const tip = document.createElement('div');
@@ -2685,26 +4892,13 @@
         tip.textContent = '（目录不存在：' + dir + '）';
         box.appendChild(tip);
       }
-    });
+    }
     if (!dirs.length) {
       const tip = document.createElement('div');
       tip.className = 'side-info';
       tip.textContent = '（manifest 未声明 library / sandbox.dir）';
       box.appendChild(tip);
     }
-  }
-
-  /** 在工作区树中按路径找子目录的节点列表；找不到返回 null。 */
-  function findTreeNodes(nodes, path) {
-    if (!path) return nodes || null;
-    let cur = nodes || [];
-    for (const p of String(path).split('/')) {
-      if (!p) continue;
-      const hit = cur.find((n) => n.name === p && n.dir);
-      if (!hit) return null;
-      cur = hit.children || [];
-    }
-    return cur;
   }
 
   /** 打开章节：右侧渲染视图 → 讲义页，主区编辑器 → 沙盒代码。 */
@@ -2865,7 +5059,7 @@
   }
 
   /** 沙盒目录树（面板左侧）：manifest.sandbox.dir，点击文件 → 主区编辑。 */
-  function renderSandboxFiles() {
+  async function renderSandboxFiles() {
     const m = state.manifest;
     const box = $('sandbox-files');
     if (!m || !box) return;
@@ -2876,7 +5070,8 @@
     head.textContent = '◆ ' + (dir || 'workspace');
     head.title = dir ? '沙盒目录：' + dir : '工作区根';
     box.appendChild(head);
-    const nodes = dir ? findTreeNodes(state.tree, dir) : state.tree;
+    let nodes = null;
+    try { const d = await api('tree?recursive=1' + (dir ? '&path=' + encodeURIComponent(dir) : '')); nodes = d.tree; } catch { nodes = null; }
     if (!nodes) {
       const tip = document.createElement('div');
       tip.className = 'side-info';
@@ -2927,15 +5122,20 @@
     switch (act) {
       case 'newfile': createEntry('file'); break;
       case 'newfolder': createEntry('dir'); break;
+      case 'extmgr': showExtView(); break;
+      case 'open-file': openSingleFile(); break;
       case 'open-workspace': openWorkspaceDialog(); break;
       case 'close-workspace': closeWorkspace(); break;
       case 'refresh': refreshTree(true).then(() => toast('已刷新')); break;
+      case 'scm-refresh': loadScm().then(() => toast('已刷新仓库状态')); break;
       case 'course-refresh': refreshTree(true).then(() => { renderCourseView(); toast('章节与代码库已刷新'); }); break;
       case 'save': saveTab(); break;
       case 'saveall': saveAll(); break;
       case 'closetab': if (state.active) closeTab(state.active); break;
       case 'undo': document.execCommand('undo'); break;
       case 'redo': document.execCommand('redo'); break;
+      case 'find': openFindReplace(false); break;
+      case 'replace': openFindReplace(true); break;
       case 'toggle-sidebar': toggleSidebar(); break;
       case 'toggle-right': toggleRightSidebar(); break;
       case 'toggle-panel': togglePanel(); break;
@@ -2949,7 +5149,7 @@
         break;
       case 'shortcuts': openShortcutModal(); break;
       case 'about':
-        log('web-studio 0.3.0 · VS Code 风格本地工作台 · Node.js 后端 · 端口 14999 · 零依赖 · 页面可在四个区域间自由移动');
+        log('web-studio 0.2.0 · VS Code 风格本地工作台 · Node.js / Rust 双引擎 · 扩展机制已上线（extensions/）');
         ensurePageVisible('output');
         break;
       case 'stop': stopService(); break;
@@ -3039,15 +5239,21 @@
     a.addEventListener('click', () => openFile(a.dataset.open));
   });
 
-  editor.addEventListener('input', markDirty);
+  editor.addEventListener('input', () => { markDirty(); scheduleSyntax(); scheduleDiff(); if (findState.open) findRefresh(false); });
   editor.addEventListener('keyup', updateCursor);
   editor.addEventListener('click', updateCursor);
-  editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
+  editor.addEventListener('scroll', () => {
+    gutter.scrollTop = editor.scrollTop;
+    syncHlScroll();
+  });
+  // 编辑器尺寸变化（拖分隔条 / 窗口缩放 / HEX 宽行号）时重对齐高亮层
+  new ResizeObserver(() => { syncHlBox(); const at = tabOf(state.active); if (at && at.wrap) scheduleMeasure(); }).observe(editor);
   editor.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') {
       e.preventDefault();
       editor.setRangeText('  ', editor.selectionStart, editor.selectionEnd, 'end');
       markDirty();
+      scheduleSyntax();
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
@@ -3071,6 +5277,65 @@
 
   $('search-input').addEventListener('input', doSearch);
   $('search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+
+  // 查找 / 替换面板事件
+  $('find-input').addEventListener('input', () => findRefresh(true));
+  $('find-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+  });
+  $('replace-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); replaceOne(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+  });
+  $('find-prev').addEventListener('click', () => { findStep(-1); $('find-input').focus(); });
+  $('find-next').addEventListener('click', () => { findStep(1); $('find-input').focus(); });
+  $('find-close').addEventListener('click', closeFind);
+  $('find-case').addEventListener('click', () => {
+    findState.caseSensitive = !findState.caseSensitive;
+    $('find-case').classList.toggle('on', findState.caseSensitive);
+    findRefresh(true);
+    $('find-input').focus();
+  });
+  $('find-replace-toggle').addEventListener('click', () => {
+    setReplaceMode(!findState.replaceMode);
+    $(findState.replaceMode ? 'replace-input' : 'find-input').focus();
+  });
+  $('replace-one').addEventListener('click', replaceOne);
+  $('replace-all').addEventListener('click', replaceAll);
+
+  // 拖放打开：资源管理器拖文件进窗口任意位置（树内部拖动是 text/studio-path，无 Files，互不干扰）
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  document.addEventListener('dragenter', (e) => {
+    if (hasFiles(e)) { dragDepth++; $('drop-hint').classList.remove('hidden'); }
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (hasFiles(e)) { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('drop-hint').classList.add('hidden'); }
+  });
+  document.addEventListener('dragover', (e) => {
+    if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+  });
+  document.addEventListener('drop', async (e) => {
+    dragDepth = 0;
+    $('drop-hint').classList.add('hidden');
+    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files).slice(0, 10);
+    // 句柄须在 drop 事件期间发起获取；与 files 按 kind=file 的 items 顺序对应
+    const items = Array.from(e.dataTransfer.items || []).filter((it) => it.kind === 'file');
+    const handles = files.map((f, i) => {
+      try { return items[i] && items[i].getAsFileSystemHandle ? items[i].getAsFileSystemHandle() : Promise.resolve(null); }
+      catch { return Promise.resolve(null); }
+    });
+    for (let i = 0; i < files.length; i++) {
+      let handle = null;
+      try { handle = await handles[i]; } catch { handle = null; }
+      if (handle && handle.kind !== 'file') handle = null;
+      try { await openDroppedFile(files[i], handle); }
+      catch (err) { toast('拖放打开失败：' + err.message); log('拖放打开失败 ' + files[i].name + '：' + err.message, true); }
+    }
+  });
   $('menu-file').parentElement;
 
   document.addEventListener('keydown', (e) => {
@@ -3121,6 +5386,8 @@
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
       if (state.active) {
+        const at = tabOf(state.active);
+        if (at && (at.ext || at.card) && state.mainMode === 'file') { e.preventDefault(); return; }
         const it = findTreeItem(state.active);
         if (it && !it.dir) { e.preventDefault(); deletePath(state.active); }
       }
@@ -3129,6 +5396,16 @@
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) return;
     const k = e.key.toLowerCase();
+    // 扩展视图（画板等）激活且焦点不在输入控件时：Ctrl+Z 交由扩展自己处理
+    if (k === 'z' && !e.altKey && !e.shiftKey) {
+      const at = tabOf(state.active);
+      const ae = document.activeElement;
+      const inText = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
+      if (at && (at.ext || at.card) && state.mainMode === 'file' && !inText) { return; }
+    }
+    if (k === 'f' && !e.altKey && !e.shiftKey) { e.preventDefault(); openFindReplace(false); return; }
+    if (k === 'h' && !e.altKey && !e.shiftKey) { e.preventDefault(); openFindReplace(true); return; }
+    if (k === 'f1' && !e.altKey && !e.shiftKey) { e.preventDefault(); triggerScreencut(); return; }
     if (k === 's' && !e.shiftKey) { e.preventDefault(); saveTab(); }
     else if (k === 's' && e.shiftKey) { e.preventDefault(); saveAll(); }
     else if (k === 'b' && !e.altKey) { e.preventDefault(); toggleSidebar(); }
@@ -3137,7 +5414,16 @@
     else if (k === 'w' && state.active) { e.preventDefault(); closeTab(state.active); }
     else if (k === 'q' && state.active) { e.preventDefault(); closeTab(state.active); }
     else if (k === 'n') { e.preventDefault(); createEntry('file'); }
+    else if (k === 'o' && !e.altKey) { e.preventDefault(); openSingleFile(); }
     else if (e.key === 'F5') { e.preventDefault(); runCurrentFile(); }
+  });
+
+  // 防手滑关闭页面 / 窗口（Ctrl+W、点关闭按钮）：有打开标签时弹确认，给一次取消机会。
+  // Ctrl+W 是浏览器保留快捷键，页面无法直接拦截，beforeunload 是最后一道防线；
+  // 程序内自动刷新（前端构建更新）先置 __studioAllowUnload 豁免，不被确认框卡住。
+  window.addEventListener('beforeunload', (e) => {
+    if (window.__studioAllowUnload) return;
+    if (state.tabs.length) { e.preventDefault(); e.returnValue = ''; }
   });
 
   /* ---------------- 状态持久化 ---------------- */
@@ -3148,22 +5434,32 @@
   }
 
   function persistTabs() {
-    saveLs(wsKey(LS_KEYS.openTabs), state.tabs.map((t) => t.path));
+    // 工作区相对路径存字符串（兼容旧数据）；工作区外单文件存对象 {path, abs:1}；拖放标签无磁盘路径不持久化
+    saveLs(wsKey(LS_KEYS.openTabs), state.tabs.filter((t) => !t.dropped && !t.gitDeleted).map((t) => (t.abs ? { path: t.path, abs: 1 } : t.path)));
   }
 
   async function restoreSession() {
     const open = loadLs(wsKey(LS_KEYS.openTabs), []);
     const active = loadLs(wsKey(LS_KEYS.activeTab), '');
-    for (const p of open.slice(0, 12)) await openFile(p);
+    for (const p of open.slice(0, 12)) {
+      if (typeof p === 'object' && p && p.abs) await openFile(p.path, { abs: true });
+      else if (typeof p === 'string') await openFile(p);
+    }
     if (active && tabOf(active)) activateTab(active);
     else if (state.tabs.length) activateTab(state.tabs[0].path);
   }
 
   /* ---------------- 启动 ---------------- */
 
+  // 前端构建指纹：服务端 ping / open-queue 返回；检测到服务侧前端已更新时自动刷新界面，
+  // 避免 exe 单实例置前的旧窗口一直跑旧版 JS（有未保存文件时先提示保存，保存后自动刷新）
+  let buildToken = '';
+  let buildMismatchNotified = false;
+
   async function init() {
     try {
       const ping = await api('ping');
+      buildToken = ping.build || '';
       setService(true, '本地服务 14999 · v' + ping.version);
       log('web-studio 已连接本地服务（v' + ping.version + '）');
     } catch {
@@ -3175,8 +5471,12 @@
     // 先加载工作区（config/workspace.yml），各视图状态按工作区隔离恢复
     try { await loadWorkspaces(); } catch (e) { log('工作区加载失败：' + e.message, true); }
 
+    // 扩展清单（menu 贡献随之布置；懒加载的具体代码在打开文件/命中菜单时才 import）
+    try { await extInit(); } catch (e) { log('扩展清单加载失败：' + e.message, true); }
+
     state.treeOpen = loadLs(wsKey(LS_KEYS.treeOpen), {});
     try { await refreshTree(); } catch (e) { log('目录加载失败：' + e.message, true); }
+    loadGitStatus(false); // 识别 git 仓库，给文件树异动配色
 
     // 页面 dock 初始化 + 三区域宽度/显隐恢复
     initDocks();
@@ -3192,6 +5492,54 @@
 
     await restoreSession();
     log('会话已恢复（' + state.tabs.length + ' 个文件标签页）');
+
+    // 文件外部变动监视：每 2s 轮询打开标签的 mtime（无本地修改自动刷新；有未保存修改则标签下提示行提醒）
+    watchTimer = setInterval(pollExternalChanges, 2000);
+
+    // 双击文件启动 / 已开界面时再次双击：exe 把文件经 ?open=<绝对路径> 传入
+    // （工作区内 → 相对路径与树联动；工作区外 → 独立单文件标签）。处理后清掉 URL 参数，避免刷新重复打开。
+    try {
+      const openParams = new URLSearchParams(location.search).getAll('open');
+      if (openParams.length) {
+        history.replaceState(null, '', location.pathname);
+        for (const f of openParams) await openSmartFile(f);
+        log('已在界面中打开命令行传入的 ' + openParams.length + ' 个文件');
+      }
+    } catch (e) {
+      log('打开传入文件失败：' + e.message, true);
+    }
+
+    // 单实例协作 ①：心跳（5s 一次）——让本机 studio.exe 知道界面窗口在线，双击文件时不再新开窗口
+    // （专用 /api/heartbeat，与 ping 分离：exe 启动探测 ping 时不误点亮在线状态）
+    setInterval(() => { api('heartbeat', { method: 'POST' }).catch(() => {}); }, 5000);
+
+    // 单实例协作 ②：待打开文件队列（1s 轮询 GET /api/open-queue）——
+    // studio.exe 复用服务时会先把双击的文件推入队列，这里取走并直接在当前窗口打开
+    setInterval(async () => {
+      try {
+        const r = await api('open-queue');
+        // 服务侧前端已更新（exe 重编 / 前端文件变更）：无未保存内容时自动刷新加载新版
+        if (r && r.build && buildToken && r.build !== buildToken) {
+          if (state.tabs.some((t) => t.dirty)) {
+            if (!buildMismatchNotified) {
+              buildMismatchNotified = true;
+              toast('检测到界面新版本：请先 Ctrl+S 保存，保存后将自动刷新');
+              log('服务侧前端已更新；当前有未保存文件，暂缓自动刷新（保存后自动刷新，或 Ctrl+R 立即刷新）', true);
+            }
+          } else {
+            log('检测到前端更新，自动刷新界面…');
+            window.__studioAllowUnload = true; // 程序内自动刷新：豁免防误关确认
+            location.reload();
+            return;
+          }
+        }
+        if (r && Array.isArray(r.files) && r.files.length) {
+          for (const f of r.files) await openSmartFile(f);
+          log('已在当前窗口打开 ' + r.files.length + ' 个文件（双击 / 命令行传入）');
+          try { window.focus(); } catch { /* ignore */ }
+        }
+      } catch { /* 服务未就绪等，静默 */ }
+    }, 1000);
 
     // 会话视图：恢复上次会话（无则取最新一个）
     try {
@@ -3255,6 +5603,13 @@
   $('render-refresh-btn').addEventListener('click', () => loadRenderView());
   $('picker-close').addEventListener('click', () => $('picker-modal').classList.add('hidden'));
   $('picker-modal').addEventListener('click', (ev) => { if (ev.target === $('picker-modal')) $('picker-modal').classList.add('hidden'); });
+
+  // Git 版本对比模态：双按钮切换原版本 / 新版本
+  $('diff-close').addEventListener('click', () => $('diff-modal').classList.add('hidden'));
+  $('diff-modal').addEventListener('click', (ev) => { if (ev.target === $('diff-modal')) $('diff-modal').classList.add('hidden'); });
+  $('diff-old').addEventListener('click', () => { diffState.side = 'old'; renderDiffModal(); });
+  $('diff-new').addEventListener('click', () => { diffState.side = 'new'; renderDiffModal(); });
+  $('scm-more').addEventListener('click', () => loadGitLog(false));
 
   $('llm-close').addEventListener('click', () => $('llm-modal').classList.add('hidden'));
   $('llm-modal').addEventListener('click', (ev) => { if (ev.target === $('llm-modal')) $('llm-modal').classList.add('hidden'); });

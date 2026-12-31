@@ -5,20 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>web-studio</title>
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2323a9f2' d='M17 2v4h-2V4H9v16h6v-2h2v4H7V2z'/%3E%3Cpath fill='%2323a9f2' d='M20.5 12l-3.5 4 1.4 1.4L18 15.6V18h-2v-6h2v2.4l.4-1.8z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext x='32' y='52' font-size='54' text-anchor='middle' font-family='Segoe%20UI%20Emoji'%3E%E2%9A%96%EF%B8%8F%3C/text%3E%3C/svg%3E">
 </head>
 <body>
 
 <!-- 标题栏 -->
 <div class="titlebar">
   <div class="titlebar-icon">
-    <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#23a9f2" d="M17 2v4h-2V4H9v16h6v-2h2v4H7V2z"/><path fill="#23a9f2" d="M20.5 12l-3.5 4 1.4 1.4L18 15.6V18h-2v-6h2v2.4l.4-1.8z"/></svg>
+    <svg width="18" height="18" viewBox="0 0 64 64"><text x="32" y="52" font-size="54" text-anchor="middle" font-family="Segoe UI Emoji">⚖️</text></svg>
   </div>
   <div class="menubar">
     <div class="menu" data-menu="file">文件<div class="menu-dropdown" id="menu-file">
       <div class="menu-item" data-act="newfile">新建文件<span class="key">Ctrl+N</span></div>
       <div class="menu-item" data-act="newfolder">新建文件夹</div>
-      <div class="menu-item" data-act="open-workspace">打开文件夹为工作区…</div>
+      <div class="menu-item" data-act="open-file">打开文件…<span class="key">Ctrl+O</span></div>
+<div class="menu-item" data-act="open-workspace">打开文件夹为工作区…</div>
       <div class="menu-item" data-act="close-workspace">关闭工作区</div>
       <div class="menu-sep"></div>
       <div class="menu-item" data-act="save">保存<span class="key">Ctrl+S</span></div>
@@ -29,6 +30,9 @@
     <div class="menu" data-menu="edit">编辑<div class="menu-dropdown">
       <div class="menu-item" data-act="undo">撤销<span class="key">Ctrl+Z</span></div>
       <div class="menu-item" data-act="redo">重做<span class="key">Ctrl+Y</span></div>
+      <div class="menu-sep"></div>
+      <div class="menu-item" data-act="find">查找<span class="key">Ctrl+F</span></div>
+      <div class="menu-item" data-act="replace">替换<span class="key">Ctrl+H</span></div>
     </div></div>
     <div class="menu" data-menu="view">查看<div class="menu-dropdown">
       <div class="menu-item" data-act="toggle-sidebar">切换左侧栏<span class="key">Ctrl+B</span></div>
@@ -44,6 +48,7 @@
     </div></div>
     <div class="menu" data-menu="help">帮助<div class="menu-dropdown">
       <div class="menu-item" data-act="shortcuts">快捷键列表</div>
+      <div class="menu-item" data-act="extmgr">扩展管理…</div>
       <div class="menu-item" data-act="about">关于 web-studio</div>
       <div class="menu-sep"></div>
       <div class="menu-item" data-act="stop">停止本地服务</div>
@@ -110,7 +115,7 @@
       </div>
       <div class="side-section-title" id="workspace-title">WEB-STUDIO — WORKSPACE</div>
       <div class="tree" id="tree"></div>
-      <div class="side-info" id="tree-tip">提示：右键文件可重命名 / 删除（删除进回收站）</div>
+      <div class="side-info" id="tree-tip">提示：右键文件可打开所在文件夹 / 重命名 / 删除（删除进回收站）</div>
     </div>
     <div class="side-view hidden" id="view-course">
       <div class="side-header">
@@ -136,6 +141,26 @@
         <span class="side-actions"><button class="icon-btn" data-move-btn="search" title="移动此页面到其他区域">⋯</button></span>
       </div>
       <div class="side-body pad">
+        <div class="find-title">查找 / 替换 · 当前文件（Ctrl+F / Ctrl+H）</div>
+        <div class="find-row">
+          <input type="text" id="find-input" placeholder="查找…（Enter 下一个）" spellcheck="false" autocomplete="off">
+          <button type="button" class="icon-btn find-toggle" id="find-case" title="区分大小写">Aa</button>
+          <button type="button" class="icon-btn find-toggle" id="find-replace-toggle" title="展开 / 收起替换（Ctrl+H）">⇅</button>
+        </div>
+        <div class="find-row">
+          <span class="find-count" id="find-count">输入以查找</span>
+          <button type="button" class="icon-btn" id="find-prev" title="上一个（Shift+Enter）">↑</button>
+          <button type="button" class="icon-btn" id="find-next" title="下一个（Enter）">↓</button>
+          <button type="button" class="icon-btn" id="find-close" title="关闭查找（Esc / 再按 Ctrl+F 返回原面板）">×</button>
+        </div>
+        <div class="find-row hidden" id="replace-row">
+          <input type="text" id="replace-input" placeholder="替换为…（Enter 替换当前）" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="find-row hidden" id="replace-actions">
+          <button type="button" class="find-btn" id="replace-one" title="替换当前匹配并跳到下一个">替换</button>
+          <button type="button" class="find-btn" id="replace-all" title="替换全部匹配">全部替换</button>
+        </div>
+        <div class="find-title gap">按文件名搜索</div>
         <input type="text" id="search-input" placeholder="按文件名搜索…">
         <div class="search-results" id="search-results"></div>
       </div>
@@ -143,9 +168,20 @@
     <div class="side-view hidden" id="view-scm">
       <div class="side-header">
         <span>源代码管理</span>
-        <span class="side-actions"><button class="icon-btn" data-move-btn="scm" title="移动此页面到其他区域">⋯</button></span>
+        <span class="side-actions">
+          <button class="icon-btn" data-act="scm-refresh" title="刷新仓库状态与历史">↻</button>
+          <button class="icon-btn" data-move-btn="scm" title="移动此页面到其他区域">⋯</button>
+        </span>
       </div>
-      <div class="side-body pad placeholder-msg">未检测到 git 仓库<br><span>当前版本为纯本地工作台</span></div>
+      <div class="side-body pad scm-body">
+        <div class="scm-repo" id="scm-repo">检测中…</div>
+        <div class="side-section-title" id="scm-changes-title">更改</div>
+        <div class="scm-list" id="scm-changes"></div>
+        <div class="side-section-title">提交历史</div>
+        <div class="scm-list" id="scm-log"></div>
+        <button type="button" class="scm-more hidden" id="scm-more">加载更多</button>
+        <div class="side-info">点击变更文件查看行级差异；点击行号旁标记对比原版本 / 新版本。</div>
+      </div>
     </div>
     <div class="side-view hidden" id="view-run">
       <div class="side-header">
@@ -168,10 +204,13 @@
     </div>
     <div class="side-view hidden" id="view-ext">
       <div class="side-header">
-        <span>扩展</span>
-        <span class="side-actions"><button class="icon-btn" data-move-btn="ext" title="移动此页面到其他区域">⋯</button></span>
+        <span class="ext-title-wrap">扩展<button class="icon-btn ext-help-btn" id="ext-help-btn" title="扩展使用说明" type="button">?</button></span>
+        <span class="side-actions">
+          <button class="icon-btn" id="ext-refresh-btn" title="重新扫描 extensions/ 目录并刷新列表">↻</button>
+          <button class="icon-btn" data-move-btn="ext" title="移动此页面到其他区域">⋯</button>
+        </span>
       </div>
-      <div class="side-body pad placeholder-msg">扩展市场规划中<br><span>当前为零依赖单页应用</span></div>
+      <div class="ext-list" id="ext-list"></div>
     </div>
     <div class="side-view hidden" id="view-settings">
       <div class="side-header">
@@ -218,13 +257,17 @@
   <!-- 编辑器区 -->
   <div class="editor-area" id="editor-area">
     <div class="tabbar" id="tabbar">
+      <button type="button" class="tabs-nav hidden" id="tabs-prev" title="标签向左翻页">‹</button>
       <div class="tabs" id="tabs"></div>
+      <button type="button" class="tabs-nav hidden" id="tabs-next" title="标签向右翻页">›</button>
     </div>
+    <!-- 外部变动提示行：当前标签文件在外部被修改/删除且本窗口有未保存修改时显示 -->
+    <div class="ext-banner hidden" id="ext-banner"></div>
     <div class="breadcrumb" id="breadcrumb"></div>
     <div class="editor-body" id="editor-body">
       <div class="editor-empty" id="editor-empty">
         <div class="empty-logo">
-          <svg width="96" height="96" viewBox="0 0 24 24"><path fill="#23a9f2" opacity=".9" d="M17 2v4h-2V4H9v16h6v-2h2v4H7V2z"/><path fill="#23a9f2" opacity=".6" d="M20.5 12l-3.5 4 1.4 1.4L18 15.6V18h-2v-6h2v2.4l.4-1.8z"/></svg>
+          <svg width="96" height="96" viewBox="0 0 64 64"><text x="32" y="52" font-size="54" text-anchor="middle" font-family="Segoe UI Emoji">⚖️</text></svg>
         </div>
         <h1>web-studio</h1>
         <p>Visual Studio Code 风格的本地代码工作台</p>
@@ -233,7 +276,7 @@
           <a href="javascript:void 0" data-open="workspace/README.md">查看 README</a>
           <a href="javascript:void 0" data-open="workspace/src/main.js">浏览示例代码</a>
         </div>
-        <p class="empty-tip">快捷键：Ctrl+S 保存 · Ctrl+B 侧栏 · Ctrl+J 面板 · Ctrl+W 关闭</p>
+        <p class="empty-tip">快捷键：Ctrl+O 打开文件 · Ctrl+S 保存 · Ctrl+B 侧栏 · Ctrl+J 面板 · Ctrl+W 关闭</p>
       </div>
       <div class="editor-wrap hidden" id="editor-wrap">
         <div class="pagenav hidden" id="pagenav">
@@ -249,10 +292,36 @@
         </div>
         <div class="editor-main" id="editor-main">
           <div class="gutter" id="gutter">1</div>
+          <pre class="syntax-hl hidden" id="syntax-hl" aria-hidden="true"></pre>
+          <div class="find-hl hidden" id="find-hl" aria-hidden="true"></div>
           <textarea id="editor" spellcheck="false" wrap="off"></textarea>
         </div>
       </div>
       <div class="page-host hidden" id="page-host"></div>
+      <!-- 图片查看器（jpg / png / bmp / gif / webp） -->
+      <div class="image-view hidden" id="image-view">
+        <div class="image-bar">
+          <span class="image-name" id="image-name"></span>
+          <span class="image-meta" id="image-meta"></span>
+          <span class="pn-gap"></span>
+          <button type="button" class="icon-btn txt" id="img-zoom-out" title="缩小">−</button>
+          <span class="image-zoom" id="img-zoom-label">100%</span>
+          <button type="button" class="icon-btn txt" id="img-zoom-in" title="放大">＋</button>
+          <button type="button" class="icon-btn txt" id="img-zoom-fit" title="适应窗口">适应</button>
+          <button type="button" class="icon-btn txt" id="img-zoom-100" title="原始大小">1:1</button>
+          <button type="button" class="icon-btn txt" id="img-open-folder" title="在系统资源管理器中定位并选中该文件">打开所在文件夹</button>
+        </div>
+        <div class="image-canvas" id="image-canvas"><img id="image-el" alt="图片预览" draggable="false"></div>
+      </div>
+      <!-- 占位卡片（扩展缺位/停用时的兑底视图，如二进制未启用 hex-viewer） -->
+      <div class="card-view hidden" id="card-view">
+        <div class="card-box">
+          <div class="card-icon" id="card-icon">⌗</div>
+          <div class="card-title" id="card-title"></div>
+          <div class="card-msg" id="card-msg"></div>
+          <div class="card-hint hidden" id="card-hint"></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -363,6 +432,7 @@
 </div>
 
 <div class="toast hidden" id="toast"></div>
+<div class="drop-hint hidden" id="drop-hint"><div class="drop-hint-box">释放以打开文件<span class="drop-hint-sub">工作区内文件直接打开原文件；工作区外文件保存时写回原文件</span></div></div>
 <div class="ctxmenu hidden" id="ctxmenu"></div>
 
 <!-- 快捷键列表模态 -->
@@ -390,6 +460,22 @@
       <p class="modal-tip" id="picker-tip">来自 workspace 的 <code>.md</code> / <code>.html</code> 文件（可进入任意文件夹选取）</p>
       <div class="picker-list" id="picker-list"></div>
     </div>
+  </div>
+</div>
+
+<!-- Git 版本对比模态（行号旁标记点击唤起；双按钮切换原版本 / 新版本） -->
+<div class="modal-mask hidden" id="diff-modal">
+  <div class="modal diff-modal">
+    <div class="modal-head">
+      <span id="diff-title">版本对比</span>
+      <button class="ws-close" id="diff-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="diff-switch">
+      <button type="button" class="diff-btn" id="diff-old">原版本（HEAD）</button>
+      <button type="button" class="diff-btn active" id="diff-new">新版本（工作区）</button>
+    </div>
+    <pre class="diff-view" id="diff-view"></pre>
+    <div class="modal-body"><p class="modal-tip" id="diff-tip"></p></div>
   </div>
 </div>
 

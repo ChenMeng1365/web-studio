@@ -1,0 +1,11 @@
+/* svg-board · 画板面板样式（原核心 矢量图画板 分节随代码迁入；前缀 -ext 与 .draw-* 保留命名兼容） */
+
+.draw-wrap-ext { position: absolute; inset: 0; display: flex; flex-direction: column; background: #1e1e1e; outline: none; }
+.draw-bar-ext { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 5px 10px; border-bottom: 1px solid #2b2b2b; background: #252526; font-size: 12px; color: #cccccc; }
+.draw-wrap-ext .draw-title { font-weight: 600; color: #cccccc; white-space: nowrap; }
+.draw-wrap-ext .draw-tip { color: #8a8a8a; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.draw-wrap-ext .pn-gap { flex: 1 1 auto; }
+.draw-wrap-ext .draw-save { padding: 4px 12px; font-size: 12px; }
+.draw-wrap-ext .draw-host { flex: 1 1 auto; min-height: 0; position: relative; background: #ffffff; }
+.draw-wrap-ext .draw-host iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.draw-wrap-ext .draw-status { flex: none; padding: 4px 12px; border-top: 1px solid #2b2b2b; background: #252526; color: #8a8a8a; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

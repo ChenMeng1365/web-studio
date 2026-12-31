@@ -1,0 +1,7 @@
+# web-studio · 扩展启用清单（模板）
+# 本文件复制为 config/extensions.yml 后生效；「帮助 → 扩展管理」弹窗读写同一份。
+# 安装 = 把扩展文件夹放入 extensions/；目录不存在 = 未安装（主程序核心功能不受影响）。
+# 缺失条目默认启用；engine 不满足（主程序版本过低）的扩展自动停用并写日志。
+enabled:
+  svg-board: true
+  hex-viewer: true

@@ -28,7 +28,20 @@ let WORKSPACE = path.join(ROOT, 'workspace');   // 当前工作区（可在 conf
 const DEFAULT_WORKSPACE = path.join(ROOT, 'workspace');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.STUDIO_PORT || 14999);
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';   // 0.2.0：扩展机制落地（drawio/HEX 视图迁入 extensions/）
+const SNIP_PORT = 14998; // studio.exe --snip 截图助手的本地触发端口
+let snipChild = null;
+let uiClaimedAt = 0; // 开窗认领时刻（studio.exe 冷启动竞态协调）
+
+/** 前端构建指纹（三个静态文件的 mtime:size）：前端更新后，在线窗口经 open-queue 轮询发现并自动刷新。 */
+async function frontendBuild() {
+  const parts = [];
+  for (const f of ['index.html', 'app.js', 'style.css']) {
+    try { const st = await fs.stat(path.join(PUBLIC, f)); parts.push(Math.round(st.mtimeMs) + ':' + st.size); }
+    catch { parts.push('0'); }
+  }
+  return parts.join('|');
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -42,7 +55,14 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-const TEXT_EXT = /\.(md|txt|js|mjs|cjs|ts|json|html|css|yml|yaml|toml|ini|sh|rb|py|rs|go|java|c|h|cpp|hpp|cc|cxx|sql|sol|erl|lua|pl|php|env|gitignore|editorconfig|log)$/i;
+const TEXT_EXT = /\.(md|txt|js|mjs|cjs|ts|json|html|css|yml|yaml|toml|ini|sh|rb|py|rs|go|java|c|h|cpp|hpp|cc|cxx|sql|sol|erl|lua|pl|php|env|gitignore|editorconfig|log|svg)$/i;
+
+/* 图片查看器支持的位图/矢量格式（/api/raw 仅放行这些扩展名） */
+const IMG_MIME = {
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.bmp': 'image/bmp',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+};
+const RAW_MAX = 64 * 1024 * 1024; // 图片直读上限 64MB
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'build', '__pycache__', '.temp']);
 
 /* ---------------- 基础工具 ---------------- */
@@ -96,6 +116,20 @@ function resolveInWorkspace(rel) {
   return abs;
 }
 
+/** 带单文件支持的路径解析：allowAbs 为真且路径为盘符绝对路径（如 D:/x/y.md）时按绝对路径解析；
+ *  其余情况（以及文件树、新建/重命名/删除等不带 abs 标志的调用）仍锁定在 workspace 内。 */
+function resolveEntry(rel, allowAbs) {
+  if (allowAbs && typeof rel === 'string' && /^[A-Za-z]:[\\/]/.test(rel)) {
+    return path.resolve(rel);
+  }
+  return resolveInWorkspace(rel);
+}
+
+/** 解析请求里的 abs 标志（1 / '1' / true）。 */
+function absFlag(v) {
+  return v === 1 || v === '1' || v === true;
+}
+
 function log(kind, detail) {
   console.log(`[${kind}] ${detail}`);
 }
@@ -123,6 +157,31 @@ async function walk(dir, depth = 0, budget) {
     } else {
       let size = 0;
       try { size = (await fs.stat(path.join(dir, e.name))).size; } catch { /* ignore */ }
+      out.push({ name: e.name, path: rel, dir: false, size });
+    }
+  }
+  return out;
+}
+
+/** 懒加载：只列一层目录（dir 节点带 hasChildren，不递归）；单层最多 2000 项。 */
+async function listLevel(dir) {
+  let entries;
+  try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return []; }
+  entries.sort((a, b) => (a.isDirectory() === b.isDirectory() ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1));
+  const out = [];
+  for (const e of entries) {
+    if (out.length >= 2000) break;
+    if (e.isDirectory() && IGNORED_DIRS.has(e.name)) continue;
+    if (e.name.startsWith('.') && e.name !== '.gitignore') continue;
+    const abs = path.join(dir, e.name);
+    const rel = path.relative(WORKSPACE, abs).split(path.sep).join('/');
+    if (e.isDirectory()) {
+      let hasChildren = false;
+      try { hasChildren = (await fs.readdir(abs)).some((n) => !IGNORED_DIRS.has(n) && (!n.startsWith('.') || n === '.gitignore')); } catch { /* ignore */ }
+      out.push({ name: e.name, path: rel, dir: true, hasChildren });
+    } else {
+      let size = 0;
+      try { size = (await fs.stat(abs)).size; } catch { /* ignore */ }
       out.push({ name: e.name, path: rel, dir: false, size });
     }
   }
@@ -331,6 +390,7 @@ async function applyWorkspaceAtBoot() {
 
 const DEFAULT_SHORTCUTS = [
   { key: '左栏·工作区栏 / 文件菜单', action: 'workspace_switch', group: '工作区', description: '＋/「打开文件夹为工作区…」弹出系统文件夹选择框选定目录；文件夹右键「设为工作区」' },
+  { key: 'Ctrl+O', action: 'open_file', group: '文件与编辑', description: '打开单个文件（系统文件选择框）：工作区内文件与树联动；工作区外文件以独立标签打开，Ctrl+S 直接写回原文件' },
   { key: 'Ctrl+Alt+Up',    action: 'page_up',    group: '页面移动', description: '底部面板当前页面 → 主页面' },
   { key: 'Ctrl+Alt+Down',  action: 'page_down',  group: '页面移动', description: '当前页面 → 底部面板' },
   { key: 'Ctrl+Alt+Left',  action: 'page_left',  group: '页面移动', description: '当前页面向左挪：右侧栏 → 主页面，主页面 → 左侧栏' },
@@ -349,7 +409,9 @@ const DEFAULT_SHORTCUTS = [
   { key: 'Ctrl+N',         action: 'new_file',   group: '文件与编辑', description: '新建文件' },
   { key: 'Ctrl+W',         action: 'close_tab',  group: '文件与编辑', description: '关闭当前标签页' },
   { key: 'Ctrl+Q',         action: 'close_tab',  group: '文件与编辑', description: '关闭当前打开的文件（与 Ctrl+W 同效）' },
-  { key: 'Enter（分页导航条内）', action: 'page_jump', group: '大文件导航', description: '按页码或偏移跳转；大文本每页 4096 字符，二进制 HEX 每页 4096 个十六进制字符（每行 64 个，支持 0x）' },
+  { key: 'Enter（分页导航条内）', action: 'page_jump', group: '大文件导航', description: '按页码或偏移跳转；大文本每页 4096 字符（扩展 hex-viewer 的 HEX 视图每页 4096 字节，均支持 0x）' },
+  { key: 'Ctrl+F',         action: 'find_text',    group: '文件与编辑', description: '查找当前文件：左栏切到搜索面板并聚焦查找框（编辑器选中文字自动带入）；Enter 下一个、Shift+Enter 上一个，Aa 区分大小写；再按 Ctrl+F 返回原面板' },
+  { key: 'Ctrl+H',         action: 'replace_text', group: '文件与编辑', description: '替换当前文件：在查找基础上展开替换框；「替换」逐个替换并跳下一个，「全部替换」一次替换所有匹配；再按 Ctrl+H 返回原面板' },
   { key: 'Ctrl+F5',        action: 'run_file',   group: '文件与编辑', description: '运行当前文件' },
   { key: 'Enter（会话输入框内）', action: 'chat_send', group: 'LLM 对话', description: '发送消息给 LLM（Shift+Enter 换行）；思路图中点任意节点右上「⑂」可从该节点开新分支' },
   { key: 'Ctrl+Alt+I（编辑器内选中文字）', action: 'ask_selection', group: 'LLM 对话', description: '把编辑器中选中的文字直接发送到会话视图提问（自动唤起会话视图，已有草稿则追加）；无选区时提示' },
@@ -357,6 +419,7 @@ const DEFAULT_SHORTCUTS = [
   { key: '鼠标右键（文件夹）', action: 'open_in_explorer', group: '文件与编辑', description: '「以文件夹打开」：用系统资源管理器打开该文件夹' },
   { key: 'Ctrl+L（终端内）', action: 'term_clear', group: '终端', description: '终端清屏' },
   { key: '上 / 下（终端内）', action: 'term_history', group: '终端', description: '翻历史命令' },
+  { key: 'Ctrl+F1（全局 · 服务在线时）', action: 'screen_cut', group: '截图', description: 'Snipaste 式全屏冻结截图：拖动鼠标框选区域，松开进入确认态——工具面板「方框 / 圆角框 / 圆框 / 直线 / 虚线 / 波浪线 / 单向·双向箭头 / 打码 / 文本 / 符号 / 撤销 / 清空」，属性行可调颜色 / 线宽 / 打码块大小 / 字号（Ctrl+Z 撤销，文本支持中文输入法与任意 Unicode 字符）；操作行「另存为…（系统保存对话框）/ 复制到剪贴板 / 取消」（Enter=复制，S=另存，Esc/右键取消）。标注随截图一并保存；缓存位图始终按 config/screencut.yml 写入；askAfterSnip: false 恢复松开即自动处理。start.cmd 启动服务即可用（自动拉起 studio.exe 截图助手，无需打开 exe 窗口）' },
 ];
 
 function emitShortcutsYml() {
@@ -680,6 +743,88 @@ function serialRun(fn) {
 // （UTF-8 优先、GBK 回退，见 makeStreamDecoder），两种程序都正确显示中文。
 let gbkTable = null;
 
+/* 单实例协作状态：界面心跳（判断是否有活跃窗口，双击文件时不再新开窗）+ 待打开文件队列 */
+let uiLastSeen = 0;
+const openQueue = [];
+
+/* ---------------- 文件文本判定与按编码解码 / 编码（兼容任意文件） ----------------
+   与 studio-rs 的 util::detect_text / decode_bytes / encode_text 同一口径：
+   UTF-8（含 BOM）/ UTF-16（BOM）/ GBK / Latin-1 兜底 → 文本可编辑，保存按原编码写回；
+   都不成立 → 二进制（前端以 HEX 只读视图展示）。 */
+
+function detectTextEncoding(head) {
+  if (!head.length) return 'utf8';
+  if (head.length >= 2 && head[0] === 0xFF && head[1] === 0xFE) return 'utf16le';
+  if (head.length >= 2 && head[0] === 0xFE && head[1] === 0xFF) return 'utf16be';
+  if (head.includes(0)) return null; // 无 BOM 的含 NUL 数据一律按二进制
+  if (head.length >= 3 && head[0] === 0xEF && head[1] === 0xBB && head[2] === 0xBF) return 'utf8-bom';
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true });
+    return 'utf8';
+  } catch { /* 继续判断其它编码 */ }
+  if (head.some((b) => b >= 0x80)) {
+    try {
+      new TextDecoder('gbk', { fatal: true }).decode(head, { stream: true });
+      return 'gbk';
+    } catch { /* 不是 GBK */ }
+  }
+  // Latin-1 / CP1252 类单字节文本：无 NUL、控制字符极少、有可见 ASCII
+  const ctrl = head.filter((b) => b < 0x20 && ![0x09, 0x0a, 0x0d, 0x0c, 0x1b].includes(b)).length;
+  if (ctrl * 100 < head.length && head.some((b) => b >= 0x20 && b < 0x7f)) return 'latin1';
+  return null;
+}
+
+function decodeBytes(bytes, enc) {
+  if (enc === 'utf16le' || enc === 'utf16be') {
+    let body = bytes;
+    if (body.length >= 2 && ((body[0] === 0xFF && body[1] === 0xFE) || (body[0] === 0xFE && body[1] === 0xFF))) {
+      body = body.subarray(2);
+    }
+    try { return new TextDecoder(enc).decode(body); } catch { return new TextDecoder('utf-16le').decode(body); }
+  }
+  if (enc === 'gbk') return new TextDecoder('gbk').decode(bytes);
+  if (enc === 'latin1') {
+    let s = '';
+    for (const b of bytes) s += String.fromCharCode(b);
+    return s;
+  }
+  let body = bytes;
+  if (enc === 'utf8-bom' && body.length >= 3 && body[0] === 0xEF && body[1] === 0xBB && body[2] === 0xBF) body = body.subarray(3);
+  return new TextDecoder('utf-8').decode(body);
+}
+
+async function encodeBytes(text, enc) {
+  if (enc === 'utf16le') return Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(text, 'utf16le')]);
+  if (enc === 'utf16be') {
+    const le = Buffer.from(text, 'utf16le');
+    const be = Buffer.alloc(le.length);
+    for (let i = 0; i + 1 < le.length; i += 2) { be[i] = le[i + 1]; be[i + 1] = le[i]; }
+    return Buffer.concat([Buffer.from([0xFE, 0xFF]), be]);
+  }
+  if (enc === 'gbk') {
+    const table = await loadGbkTable();
+    const out = [];
+    for (const ch of text) {
+      const code = ch.codePointAt(0);
+      if (code <= 0x7f) { out.push(code); continue; }
+      const hex = table[ch];
+      if (hex) { const v = parseInt(hex, 16); out.push((v >> 8) & 0xff, v & 0xff); }
+      else out.push(0x3f); // '?'：GBK 无法表示的字符
+    }
+    return Buffer.from(out);
+  }
+  if (enc === 'latin1') {
+    const out = [];
+    for (const ch of text) {
+      const code = ch.codePointAt(0);
+      out.push(code <= 0xff ? code : 0x3f);
+    }
+    return Buffer.from(out);
+  }
+  const utf8 = Buffer.from(text, 'utf8');
+  return enc === 'utf8-bom' ? Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), utf8]) : utf8;
+}
+
 async function loadGbkTable() {
   if (gbkTable) return gbkTable;
   try {
@@ -704,6 +849,97 @@ async function encodeGBK(str) {
     } else unsupported += ch;
   }
   return { text: out, unsupported };
+}
+
+/* ---------------- 大文本流式分页：64KB 分块索引 + 按页定点读取（不整文件载入内存） ----------------
+   索引记录每个分块起点的「字节偏移 ↔ 累计字符数」；分块边界经 safeSplit 对齐到字符边界，
+   翻页时从最近边界起流式解码，内存只留当前块。索引按 路径+大小+mtime+编码 缓存。 */
+
+const TEXT_CHUNK = 65536;
+const textIndexCache = new Map();
+
+function chunkDecoder(enc) {
+  if (enc === 'latin1') return null;
+  const label = enc === 'gbk' ? 'gbk' : enc === 'utf16le' ? 'utf-16le' : enc === 'utf16be' ? 'utf-16be' : 'utf-8';
+  return new TextDecoder(label);
+}
+function decodeChunk(bytes, enc, dec) {
+  if (enc === 'latin1') { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return s; }
+  return dec.decode(bytes);
+}
+/** 本块可安全整段解码的字节数：尾部不完整的多字节序列留给下一块。 */
+function safeSplit(buf, enc) {
+  const n = buf.length;
+  if (enc === 'latin1') return n;
+  if (enc === 'utf16le' || enc === 'utf16be') {
+    let take = n - (n % 2);
+    if (take >= 2) {
+      const a = buf[take - 2], b = buf[take - 1];
+      const u = enc === 'utf16be' ? (a << 8) | b : (b << 8) | a;
+      if (u >= 0xD800 && u <= 0xDBFF) take -= 2;
+    }
+    return take;
+  }
+  if (enc === 'gbk') return (n && buf[n - 1] >= 0x81 && buf[n - 1] <= 0xFE) ? n - 1 : n;
+  let i = n, back = 0;
+  while (i > 0 && back < 4 && (buf[i - 1] & 0xC0) === 0x80) { i--; back++; }
+  if (i === 0) return n;
+  const lead = buf[i - 1];
+  if (lead < 0x80) return n;
+  const need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+  return (i - 1 + need <= n) ? n : i - 1;
+}
+
+async function buildTextIndex(fd, size, enc) {
+  const dec = chunkDecoder(enc);
+  const entries = [];
+  let pos = 0, chars = 0, carry = Buffer.alloc(0);
+  for (;;) {
+    entries.push({ byte: pos - carry.length, chars });
+    const raw = Buffer.alloc(Math.min(TEXT_CHUNK, Math.max(0, size - pos)));
+    if (raw.length) await fd.read(raw, 0, raw.length, pos);
+    pos += raw.length;
+    const buf = carry.length ? Buffer.concat([carry, raw]) : raw;
+    const last = pos >= size;
+    const take = last ? buf.length : safeSplit(buf, enc);
+    chars += decodeChunk(buf.subarray(0, take), enc, dec).length;
+    carry = buf.subarray(take);
+    if (last) break;
+  }
+  return { entries, totalChars: chars };
+}
+
+async function getTextIndex(abs, st, enc, fd) {
+  const key = abs + '|' + st.size + '|' + st.mtimeMs + '|' + enc;
+  let idx = textIndexCache.get(key);
+  if (!idx) {
+    idx = await buildTextIndex(fd, st.size, enc);
+    if (textIndexCache.size >= 8) textIndexCache.delete(textIndexCache.keys().next().value);
+    textIndexCache.set(key, idx);
+  }
+  return idx;
+}
+
+async function readTextPage(fd, size, enc, idx, charStart, pageChars) {
+  const es = idx.entries;
+  let lo = 0, hi = es.length - 1, k = 0;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (es[mid].chars <= charStart) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+  const dec = chunkDecoder(enc);
+  let pos = es[k].byte, skip = charStart - es[k].chars, out = '', carry = Buffer.alloc(0);
+  while (out.length < pageChars && (pos < size || carry.length)) {
+    const raw = Buffer.alloc(Math.min(TEXT_CHUNK, Math.max(0, size - pos)));
+    if (raw.length) await fd.read(raw, 0, raw.length, pos);
+    pos += raw.length;
+    const buf = carry.length ? Buffer.concat([carry, raw]) : raw;
+    const last = pos >= size;
+    const take = last ? buf.length : safeSplit(buf, enc);
+    let s = decodeChunk(buf.subarray(0, take), enc, dec);
+    carry = buf.subarray(take);
+    if (skip > 0) { const cut = Math.min(skip, s.length); s = s.slice(cut); skip -= cut; }
+    out += s;
+    if (last) break;
+  }
+  return out.slice(0, pageChars);
 }
 
 const TERM_MAX_SESSIONS = 6;
@@ -854,6 +1090,141 @@ async function serveStatic(req, res, pathname) {
   else res.end(buf);
 }
 
+/* ---------------- 扩展系统（extensions/ · 分发独立 / 运行一体） ----------------
+   目录即安装：extensions/<id>/{manifest.json, main.js, style.css, ...}；
+   config/extensions.yml 控制启停（enabled: <id>: true/false）。
+   Node 版与 studio.exe 扫同一个目录、读同一份 yml；前端按 /api/extensions 清单懒加载。
+   服务端仅提供：静态托管 /ext/<id>/…、清单 API、（未来）扩展自定义 API 的挂载点。 */
+
+const EXT_ROOT = path.join(ROOT, 'extensions');
+const EXT_YML = path.join(CONFIG_DIR, 'extensions.yml');
+const EXT_MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.properties': 'text/plain; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.gif': 'image/gif',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon', '.cur': 'image/x-icon', '.bmp': 'image/bmp',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.eot': 'application/vnd.ms-fontobject',
+  '.map': 'application/json', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+};
+
+/** extensions/&lt;id&gt;/… 静态托管：与核心 public 同一口径（拒隐藏段、拒越界，目录回退 index.html）。 */
+async function serveExtension(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, 'METHOD', '仅支持 GET');
+  const rest = pathname.slice('/ext/'.length);
+  const slash = rest.indexOf('/');
+  const id = slash < 0 ? '' : rest.slice(0, slash);
+  const rel = slash < 0 ? '' : rest.slice(slash + 1) || 'index.html';
+  if (!id || /^[._]/.test(id) || id.includes('..') || rel.split('/').some((s) => s.startsWith('.'))) {
+    return fail(res, 404, 'NOT_FOUND', '扩展资源不存在（请确认 extensions/ 目录已就位）');
+  }
+  const extRoot = path.join(EXT_ROOT, id);
+  let abs = path.normalize(path.join(extRoot, rel));
+  if (!abs.startsWith(extRoot + path.sep)) return fail(res, 403, 'FORBIDDEN', '越界路径');
+  try {
+    const st = await fs.stat(abs);
+    if (st.isDirectory()) abs = path.join(abs, 'index.html');
+  } catch { return fail(res, 404, 'NOT_FOUND', '扩展资源不存在（请确认 extensions/' + id + '/ 目录已就位）'); }
+  let buf;
+  try { buf = await fs.readFile(abs); } catch { return fail(res, 404, 'NOT_FOUND', '文件不存在'); }
+  const ext2 = path.extname(abs).toLowerCase();
+  res.writeHead(200, {
+    'content-type': EXT_MIME[ext2] || 'application/octet-stream',
+    'content-length': buf.length,
+    'cache-control': 'no-store',
+  });
+  if (req.method === 'HEAD') res.end(); else res.end(buf);
+}
+
+/* --- 启用清单 yml：enabled: <id>: true/false；缺失条目默认启用 --- */
+async function loadExtEnabled() {
+  const map = new Map();
+  try {
+    const text = await fs.readFile(EXT_YML, 'utf8');
+    let inside = false;
+    for (const raw of text.split(/\r?\n/)) {
+      const t = raw.trim();
+      if (!t || t.startsWith('#')) continue;
+      if (/^enabled:\s*$/.test(t)) { inside = true; continue; }
+      if (!inside) continue;
+      if (!/^[-\s]/.test(raw)) { inside = false; continue; }   // 列表缩进结束
+      const m = /^-?\s*([A-Za-z0-9_-]+):\s*(true|false)\s*$/.exec(t);
+      if (m) map.set(m[1], m[2] === 'true');
+    }
+  } catch { /* 首次运行无文件：全部默认启用 */ }
+  return map;
+}
+
+async function saveExtEnabled(map) {
+  const lines = [
+    '# web-studio · 扩展启用清单（「帮助 → 扩展管理」或本文件控制启停；目录不存在 = 未安装）',
+    '# 缺失条目默认启用；改完即时生效（前端重新拉取 /api/extensions）',
+    'enabled:',
+  ];
+  for (const [id, on] of map) lines.push('  ' + id + ': ' + (on ? 'true' : 'false'));
+  await fs.mkdir(CONFIG_DIR, { recursive: true });
+  await fs.writeFile(EXT_YML, lines.join('\r\n') + '\r\n', 'utf8');
+}
+
+/** 粗粒度 engine 检查：">=0.2" 与主 VERSION 主次位比较；不满足则标记不可启用。 */
+function extEngineOk(spec) {
+  const m = /^>=\s*(\d+)\.(\d+)/.exec(String(spec || ''));
+  if (!m) return true;
+  const cur = /^\d+\.\d+/.exec(VERSION);
+  const need = Number(m[1]) * 100 + Number(m[2] || 0);
+  const have = cur ? Number(cur[0].split('.')[0]) * 100 + Number(cur[0].split('.')[1]) : 0;
+  return have >= need;
+}
+
+/** 启动时扫描 extensions/：生成清单 + 挂载 Node 版扩展服务端入口（如有）。 */
+let extList = [];         // [{id,name,version,description,engine,entry,claims,contributes,enabled,reason}]
+const extServerRoutes = []; // {path, method, handle(req,res,params)} 由 entry.server 注册
+
+async function loadExtensions() {
+  const enabled = await loadExtEnabled();
+  const found = [];
+  let dirs = [];
+  try { dirs = (await fs.readdir(EXT_ROOT, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name); }
+  catch { /* extensions/ 不存在：零扩展运行 */ }
+  for (const id of dirs.sort()) {
+    if (id.startsWith('_') || id.startsWith('.')) continue;             // _template 等不计入
+    let mf = null;
+    try { mf = JSON.parse(await fs.readFile(path.join(EXT_ROOT, id, 'manifest.json'), 'utf8')); } catch { continue; }
+    if (!mf || mf.id !== id || !mf.entry || !mf.entry.client) { log('extensions', '跳过 ' + id + '：manifest.json 缺失或 id/entry 不合规'); continue; }
+    const engineOk = extEngineOk(mf.engine);
+    const on = enabled.has(id) ? enabled.get(id) : engineOk;             // 未登记条目：engine 合规即默认启用
+    found.push({
+      id, name: mf.name || id, version: mf.version || '', description: mf.description || '',
+      engine: mf.engine || '',
+      entry: { client: mf.entry.client, style: mf.entry.style || '', server: mf.entry.server || '' },
+      claims: Array.isArray(mf.claims) ? mf.claims : [],
+      contributes: mf.contributes || {},
+      enabled: on && engineOk,
+      reason: !engineOk ? '主程序版本过低（engine ' + mf.engine + '）' : (on ? '' : '手动停用'),
+    });
+  }
+  extList = found;
+  const off = found.filter((x) => !x.enabled);
+  log('extensions', found.length + ' 个扩展发现，启用 ' + (found.length - off.length) + ' 个' + (off.length ? '（停用：' + off.map((x) => x.id).join(', ') + '）' : ''));
+}
+
+/** Node 版扩展服务端入口加载（本期无使用者；为 image-edit 类重扩展预留）。 */
+async function attachExtServer(x) {
+  if (!x.entry.server || x._serverTried) return;
+  x._serverTried = true;
+  try {
+    const mod = await import('file://' + path.join(EXT_ROOT, x.id, x.entry.server).replace(/\\/g, '/'));
+    if (typeof mod.register === 'function') {
+      mod.register({
+        log: (kind, detail) => log('ext:' + x.id + ':' + kind, String(detail)),
+        api: (method, p, handle) => extServerRoutes.push({ path: p, method: method.toUpperCase(), handle }),
+      });
+      log('extensions', x.id + ' 服务端入口已挂载（' + x.entry.server + '）');
+    }
+  } catch (e) {
+    log('extensions', x.id + ' 服务端入口加载失败：' + (e && e.message ? e.message : e));
+  }
+}
+
 /* ---------------- API ---------------- */
 
 async function handleApi(req, res, url) {
@@ -864,7 +1235,80 @@ async function handleApi(req, res, url) {
   const method = req.method;
 
   if (route === 'ping' && method === 'GET') {
-    return json(res, 200, { ok: true, version: VERSION, workspace: 'workspace' });
+    // 纯探测（exe 启动探测也走这里），不写界面心跳
+    return json(res, 200, { ok: true, version: VERSION, workspace: 'workspace', build: await frontendBuild() });
+  }
+
+  /* ---------- 扩展清单（发现/启停；node 版与 studio.exe 同语义） ---------- */
+
+  if (route === 'extensions' && method === 'GET') {
+    return json(res, 200, { ok: true, dir: 'extensions', config: 'config/extensions.yml', extensions: extList });
+  }
+
+  if (route === 'extensions' && method === 'POST') {
+    const body = await readBody(req);
+    const id = typeof body.id === 'string' ? body.id : '';
+    const on = body.enabled === true;
+    const hit = extList.find((x) => x.id === id);
+    if (!hit) return fail(res, 404, 'NO_EXT', '未发现扩展 ' + id + '（extensions/ 目录不存在即未安装）');
+    const enabled = new Map(await loadExtEnabled().then((m) => [...m]));
+    for (const [k, v] of enabled) enabled.set(k, v);           // 展开为可写副本
+    enabled.set(id, on);
+    hit.enabled = on;
+    if (on) await attachExtServer(hit);
+    await saveExtEnabled(enabled);
+    log('extensions', (on ? '启用' : '停用') + ' ' + id);
+    return json(res, 200, { ok: true, dir: 'extensions', config: 'config/extensions.yml', extensions: extList });
+  }
+
+  /* ---------- 单实例协作：界面在线探测 + 待打开文件队列 ---------- */
+
+  // 界面专属心跳（前端每 5s POST 一次）：与 ping 分离，避免 exe 启动探测误点亮在线状态
+  if (route === 'heartbeat' && method === 'POST') {
+    uiLastSeen = Date.now();
+    return json(res, 200, { ok: true });
+  }
+
+  if (route === 'alive' && method === 'GET') {
+    return json(res, 200, { ok: true, uiAlive: uiLastSeen > 0 && Date.now() - uiLastSeen < 10000 });
+  }
+
+  // 开窗认领：冷启动多实例同时打开文件时只允许一个实例开窗（窗口在线或 30s 内已认领 → 拒绝）
+  if (route === 'ui-claim' && method === 'POST') {
+    const alive = uiLastSeen > 0 && Date.now() - uiLastSeen < 10000;
+    const recent = uiClaimedAt > 0 && Date.now() - uiClaimedAt < 20000;
+    if (alive || recent) return json(res, 200, { ok: true, claimed: false });
+    uiClaimedAt = Date.now();
+    return json(res, 200, { ok: true, claimed: true });
+  }
+
+  /* ---------- 截图：代理到 studio.exe --snip 助手（exe 版服务自带同名接口） ---------- */
+
+  if (route === 'screencut' && (method === 'GET' || method === 'POST')) {
+    const target = 'http://127.0.0.1:' + SNIP_PORT + (method === 'GET' ? '/status' : '/trigger');
+    try {
+      const r = await fetch(target, {
+        method,
+        headers: { 'X-Studio': '1', 'content-type': 'application/json' },
+        body: method === 'GET' ? undefined : JSON.stringify({ action: 'trigger' }),
+        signal: AbortSignal.timeout(3000),
+      });
+      return json(res, r.status, await r.json());
+    } catch {
+      return fail(res, 503, 'NOT_RUNNING', '截图助手未运行：请将 studio.exe 放到 web-studio 根目录后重启服务');
+    }
+  }
+
+  if (route === 'open-queue' && method === 'POST') {
+    const body = await readBody(req);
+    const files = Array.isArray(body.files) ? body.files.filter((f) => typeof f === 'string' && f) : [];
+    openQueue.push(...files);
+    log('open-queue', '推入 ' + files.length + ' 个待打开文件');
+    return json(res, 200, { ok: true, queued: files.length });
+  }
+
+  if (route === 'open-queue' && method === 'GET') {
+    return json(res, 200, { ok: true, files: openQueue.splice(0), build: await frontendBuild() });
   }
 
   /* ---------- 工作区（多目录切换，存于 config/workspace.yml） ---------- */
@@ -916,14 +1360,12 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, current: cfg.current, workspaces: cfg.workspaces, closed: abs, switched });
   }
 
-  // 原生文件夹选择器：弹 Windows 系统目录选择框（FolderBrowserDialog）。
+  // 原生 WinForms 对话框底座（folder-picker / file-picker 共用）。
   // 关键经验：①owner 窗体必须保持「可见」（移到屏幕外 -32000），隐藏的 owner 会让 ShowDialog
-  // 失去置顶锚定；②后台进程弹窗受 Windows 前台锁限制——即使对话框 TopMost 也可能被其他置顶窗口
-  // （如置顶播放器）挡住且拿不到焦点。故在模态循环里加「置顶泵」：Forms.Timer 每 400ms 用
-  // AttachThreadInput + SetForegroundWindow 把对话框抢到前台，前 10 次后停止（用户之后切换
-  // 窗口不被骚扰）。PS stderr / 退出码 / spawn 异常全部回传前端；取消 → cancelled:true。
-  if (route === 'workspace/pick' && method === 'POST') {
-    const csPump = `using System; using System.Runtime.InteropServices;
+  // 失去置顶锚定；②后台进程弹窗受 Windows 前台锁限制。故在模态循环里加「置顶泵」：
+  // Forms.Timer 每 400ms 用 AttachThreadInput + SetForegroundWindow 把对话框抢到前台，
+  // 前 10 次后停止。dlgLines 为构造 $dlg 的语句，valueExpr 为取结果的 PowerShell 表达式。
+  const csPump = `using System; using System.Runtime.InteropServices;
 public static class Fgp {
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -956,60 +1398,69 @@ public static class Fgp {
     return ok;
   }
 }`;
-    const script = [
-      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-      'try {',
-      '  Add-Type -AssemblyName System.Windows.Forms',
-      "  Add-Type -TypeDefinition '" + csPump + "'",
-      '  $owner = New-Object System.Windows.Forms.Form',
-      '  $owner.TopMost = $true',
-      '  $owner.ShowInTaskbar = $false',
-      '  $owner.Size = New-Object System.Drawing.Size(1,1)',
-      '  $owner.StartPosition = "Manual"',
-      '  $owner.Location = New-Object System.Drawing.Point(-32000,-32000)',
-      '  $owner.Show()',
-      '  [System.Windows.Forms.Application]::DoEvents()',
-      '  $dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
-      "  $dlg.Description = '选择 web-studio 的工作区文件夹'",
-      '  $dlg.ShowNewFolderButton = $true',
-      '  $global:pumpOwner = $owner',
-      '  $global:pumpRounds = 0',
-      '  $pump = New-Object System.Windows.Forms.Timer',
-      '  $global:pumpTimer = $pump',
-      '  $pump.Interval = 400',
-      '  $pump.Add_Tick({',
-      '    $global:pumpRounds++',
-      '    $h = [Fgp]::FindOwnedDialog($global:pumpOwner.Handle)',
-      '    if ($h -ne [IntPtr]::Zero) { [Fgp]::ForceToFront($h) | Out-Null }',
-      '    if ($global:pumpRounds -ge 10) { $global:pumpTimer.Stop() }',
-      '  })',
-      '  $pump.Start()',
-      '  [void]$dlg.ShowDialog($owner)',
-      '  $pump.Stop()',
-      '  $owner.Close()',
-      "  Write-Output ('PICKPATH:' + $dlg.SelectedPath)",
-      '} catch {',
-      "  Write-Output ('PICKERROR:' + $_.Exception.Message)",
-      '  exit 1',
-      '}',
-    ].join('\n');
-    const picked = await new Promise((resolve) => {
-      const p = spawn('powershell', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true });
-      let out = '';
-      let err = '';
-      let done = false;
-      const finish = (v, why) => { if (!done) { done = true; clearTimeout(timer); resolve({ v, why, err: err.trim() }); } };
-      const timer = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } finish(null, '已超时（120 秒）'); }, 120_000);
-      p.stdout.on('data', (d) => { out += d.toString('utf8'); });
-      p.stderr.on('data', (d) => { err += d.toString('utf8'); });
-      p.on('error', (e) => finish(null, '启动 PowerShell 失败：' + e.message));
-      p.on('close', (code) => {
-        const line = out.trim().split(/\r?\n/).pop() || '';
-        if (line.startsWith('PICKERROR:')) return finish(null, line.slice('PICKERROR:'.length));
-        if (line.startsWith('PICKPATH:')) return finish(line.slice('PICKPATH:'.length).trim());
-        finish(null, '退出码 ' + code);
-      });
+
+  const pickerScript = (dlgLines, valueExpr) => [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'try {',
+    '  Add-Type -AssemblyName System.Windows.Forms',
+    "  Add-Type -TypeDefinition '" + csPump + "'",
+    '  $owner = New-Object System.Windows.Forms.Form',
+    '  $owner.TopMost = $true',
+    '  $owner.ShowInTaskbar = $false',
+    '  $owner.Size = New-Object System.Drawing.Size(1,1)',
+    '  $owner.StartPosition = "Manual"',
+    '  $owner.Location = New-Object System.Drawing.Point(-32000,-32000)',
+    '  $owner.Show()',
+    '  [System.Windows.Forms.Application]::DoEvents()',
+    ...dlgLines,
+    '  $global:pumpOwner = $owner',
+    '  $global:pumpRounds = 0',
+    '  $pump = New-Object System.Windows.Forms.Timer',
+    '  $global:pumpTimer = $pump',
+    '  $pump.Interval = 400',
+    '  $pump.Add_Tick({',
+    '    $global:pumpRounds++',
+    '    $h = [Fgp]::FindOwnedDialog($global:pumpOwner.Handle)',
+    '    if ($h -ne [IntPtr]::Zero) { [Fgp]::ForceToFront($h) | Out-Null }',
+    '    if ($global:pumpRounds -ge 10) { $global:pumpTimer.Stop() }',
+    '  })',
+    '  $pump.Start()',
+    '  [void]$dlg.ShowDialog($owner)',
+    '  $pump.Stop()',
+    '  $owner.Close()',
+    "  Write-Output ('PICKPATH:' + (" + valueExpr + '))',
+    '} catch {',
+    "  Write-Output ('PICKERROR:' + $_.Exception.Message)",
+    '  exit 1',
+    '}',
+  ].join('\n');
+
+  const runPicker = (script, timeoutMs) => new Promise((resolve) => {
+    const p = spawn('powershell', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true });
+    let out = '';
+    let err = '';
+    let done = false;
+    const finish = (v, why) => { if (!done) { done = true; clearTimeout(timer); resolve({ v, why, err: err.trim() }); } };
+    const timer = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } finish(null, `已超时（${Math.round(timeoutMs / 1000)} 秒）`); }, timeoutMs);
+    p.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    p.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    p.on('error', (e) => finish(null, '启动 PowerShell 失败：' + e.message));
+    p.on('close', (code) => {
+      const line = out.trim().split(/\r?\n/).pop() || '';
+      if (line.startsWith('PICKERROR:')) return finish(null, line.slice('PICKERROR:'.length));
+      if (line.startsWith('PICKPATH:')) return finish(line.slice('PICKPATH:'.length).trim());
+      finish(null, '退出码 ' + code);
     });
+  });
+
+  /** 目录选择（FolderBrowserDialog）：工作区切换用。 */
+  if (route === 'workspace/pick' && method === 'POST') {
+    const script = pickerScript([
+      '  $dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+      '  $dlg.Description = "选择 web-studio 的工作区文件夹"',
+      '  $dlg.ShowNewFolderButton = $true',
+    ], '$dlg.SelectedPath');
+    const picked = await runPicker(script, 120_000);
     if (picked.v === null) {
       const why = picked.why || '未知原因';
       const stderrNote = picked.err ? ' | PowerShell stderr: ' + picked.err.slice(0, 300) : '';
@@ -1023,12 +1474,35 @@ public static class Fgp {
     return json(res, 200, { ok: true, path: picked.v });
   }
 
+  /** 文件选择（OpenFileDialog）：「打开文件…」单个文件用，工作区内外均可选。 */
+  if (route === 'workspace/pick-file' && method === 'POST') {
+    const script = pickerScript([
+      '  $dlg = New-Object System.Windows.Forms.OpenFileDialog',
+      '  $dlg.Title = "打开文件"',
+      '  $dlg.Filter = "所有文件 (*.*)|*.*"',
+      '  $dlg.CheckFileExists = $true',
+      '  $dlg.Multiselect = $false',
+    ], '$dlg.FileName');
+    const picked = await runPicker(script, 120_000);
+    if (picked.v === null) {
+      const why = picked.why || '未知原因';
+      const stderrNote = picked.err ? ' | PowerShell stderr: ' + picked.err.slice(0, 300) : '';
+      log('pick-file-err', '选择器无法打开：' + why + stderrNote);
+      return fail(res, 502, 'PICK_FAIL', '文件选择器无法打开：' + why + stderrNote);
+    }
+    if (!picked.v) {
+      return json(res, 200, { ok: true, cancelled: true });
+    }
+    log('pick-file', '选择文件：' + picked.v);
+    return json(res, 200, { ok: true, path: picked.v });
+  }
+
   /* ---------- 未保存内容缓存：切换/关闭工作区前把编辑器内容暂存到文件所在目录 ----------
      缓存文件 .<原名>.studio-unsaved 与原文件同目录；正常保存或用户丢弃修改时清除；
      打开文件时若存在则以其内容恢复（dirty 状态）。 */
   if (route === 'unsaved-cache' && method === 'GET') {
     const rel = url.searchParams.get('path') || '';
-    const abs = rel ? resolveInWorkspace(rel) : null;
+    const abs = rel ? resolveEntry(rel, absFlag(url.searchParams.get('abs'))) : null;
     if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
     try {
       const st = await fs.stat(cachePathFor(abs));
@@ -1041,7 +1515,7 @@ public static class Fgp {
   }
   if (route === 'unsaved-cache' && method === 'POST') {
     const body = await readBody(req);
-    const abs = body.path ? resolveInWorkspace(body.path) : null;
+    const abs = body.path ? resolveEntry(body.path, absFlag(body.abs)) : null;
     if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
     const cPath = cachePathFor(abs);
     if (body.action === 'clear') {
@@ -1091,7 +1565,177 @@ public static class Fgp {
         return fail(res, 404, 'NOT_FOUND', '目录不存在：' + sub);
       }
     }
-    return json(res, 200, { ok: true, root: 'web-studio', tree: await walk(base) });
+    const recursive = url.searchParams.get('recursive') === '1';
+    return json(res, 200, { ok: true, root: 'web-studio', recursive, tree: recursive ? await walk(base) : await listLevel(base) });
+  }
+
+  /* ---------- 文件名搜索（懒加载树下全工作区检索；exact=1 按文件名精确匹配） ---------- */
+  if (route === 'find' && method === 'GET') {
+    const q = (url.searchParams.get('name') || '').toLowerCase();
+    const exact = url.searchParams.get('exact') === '1';
+    if (!q) return json(res, 200, { ok: true, paths: [] });
+    const hits = [];
+    const budget = { n: 20000 };
+    const scan = async (dir, depth) => {
+      if (depth > 12 || hits.length >= 200 || budget.n <= 0) return;
+      let entries;
+      try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (budget.n-- <= 0 || hits.length >= 200) break;
+        if (e.isDirectory() && IGNORED_DIRS.has(e.name)) continue;
+        if (e.name.startsWith('.') && e.name !== '.gitignore') continue;
+        const abs = path.join(dir, e.name);
+        const rel = path.relative(WORKSPACE, abs).split(path.sep).join('/');
+        if (e.isDirectory()) { await scan(abs, depth + 1); continue; }
+        if (exact ? e.name.toLowerCase() === q : rel.toLowerCase().includes(q)) hits.push({ name: e.name, path: rel });
+      }
+    };
+    await scan(WORKSPACE, 0);
+    return json(res, 200, { ok: true, paths: hits });
+  }
+
+  /* ---------------- Git 集成（只读：仓库识别 / 变更 / 历史 / 基线版本） ----------------
+     工作区可能是仓库根，也可能是仓库子目录：status/log/show 的路径统一换算为工作区相对路径。 */
+
+  const GIT_TIMEOUT = 20000;
+  const gitExec = (args) => execOnce({ cmd: 'git', args, cwd: WORKSPACE, timeout: GIT_TIMEOUT });
+  let gitStaticCache = null; // {ws, gitAvailable, isRepo, root, prefix, gitVersion}
+
+  async function gitStatic() {
+    if (gitStaticCache && gitStaticCache.ws === WORKSPACE) return gitStaticCache;
+    const info = { ws: WORKSPACE, gitAvailable: true, isRepo: false, root: '', prefix: '', gitVersion: '' };
+    const ver = await gitExec(['--version']);
+    if (ver.exitCode !== 0) { info.gitAvailable = false; gitStaticCache = info; return info; }
+    info.gitVersion = (ver.stdout || '').trim();
+    const top = await gitExec(['rev-parse', '--show-toplevel']);
+    if (top.exitCode !== 0) { gitStaticCache = info; return info; }
+    info.isRepo = true;
+    info.root = (top.stdout || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    let prefix = path.relative(info.root, WORKSPACE.replace(/\\/g, '/')).split(path.sep).join('/');
+    if (prefix === '.' || prefix.startsWith('..')) prefix = '';
+    info.prefix = prefix;
+    gitStaticCache = info;
+    return info;
+  }
+
+  /** git/show 专用：保留原始字节（按编码解码，与 read 接口同口径）。 */
+  function gitRaw(args) {
+    return new Promise((resolve) => {
+      let child;
+      const chunks = [];
+      let err = '';
+      let total = 0;
+      try { child = spawn('git', args, { cwd: WORKSPACE, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      catch (e) { return resolve({ exitCode: -1, bytes: Buffer.alloc(0), stderr: String(e) }); }
+      child.stdout.on('data', (d) => { if (total < 8 * 1024 * 1024) { chunks.push(d); total += d.length; } });
+      child.stderr.on('data', (d) => { if (err.length < 4000) err += d.toString('utf8'); });
+      const timer = setTimeout(() => { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch { /* ignore */ } }, GIT_TIMEOUT);
+      child.on('error', (e) => { clearTimeout(timer); resolve({ exitCode: -1, bytes: Buffer.concat(chunks), stderr: String(e) }); });
+      child.on('close', (code) => { clearTimeout(timer); resolve({ exitCode: code, bytes: Buffer.concat(chunks), stderr: err }); });
+    });
+  }
+
+  const gitStatusLetter = (x, y) => {
+    if (x === '?' || y === '?') return 'added';
+    if (x === 'D' || y === 'D') return 'deleted';
+    if (x === 'R' || y === 'R') return 'renamed';
+    if (x === 'A' || y === 'A') return 'added';
+    if (x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')) return 'unmerged';
+    return 'modified';
+  };
+
+  if (route === 'git/info' && method === 'GET') {
+    const st = await gitStatic();
+    if (!st.gitAvailable) return json(res, 200, { ok: true, gitAvailable: false, isRepo: false });
+    if (!st.isRepo) return json(res, 200, { ok: true, gitAvailable: true, isRepo: false, gitVersion: st.gitVersion });
+    const pick = async (args) => ((await gitExec(args)).stdout || '').trim();
+    const head = await pick(['rev-parse', 'HEAD']);
+    return json(res, 200, {
+      ok: true, gitAvailable: true, isRepo: true, gitVersion: st.gitVersion,
+      root: st.root, prefix: st.prefix,
+      branch: (await pick(['branch', '--show-current'])) || '(detached)',
+      head, headShort: head.slice(0, 8),
+      remote: await pick(['config', '--get', 'remote.origin.url']),
+      userName: await pick(['config', '--get', 'user.name']),
+      userEmail: await pick(['config', '--get', 'user.email']),
+    });
+  }
+
+  if (route === 'git/status' && method === 'GET') {
+    const st = await gitStatic();
+    if (!st.isRepo) return json(res, 200, { ok: true, isRepo: false, changes: [] });
+    const r = await gitExec(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    if (r.exitCode !== 0) return json(res, 200, { ok: true, isRepo: true, changes: [], error: (r.stderr || '').trim().slice(0, 300) });
+    const parts = (r.stdout || '').split('\0');
+    const changes = [];
+    for (let i = 0; i < parts.length; i++) {
+      const rec = parts[i];
+      if (!rec || rec.length < 4) continue;
+      const x = rec[0], y = rec[1];
+      const p = rec.slice(3).replace(/\\/g, '/');
+      if (x === 'R' || x === 'C') i++; // 重命名/重命名：下一段是原路径
+      let rel = p;
+      if (st.prefix) {
+        if (!p.startsWith(st.prefix + '/')) continue;
+        rel = p.slice(st.prefix.length + 1);
+      }
+      changes.push({ path: rel, status: gitStatusLetter(x, y), x, y });
+    }
+    return json(res, 200, { ok: true, isRepo: true, root: st.root, prefix: st.prefix, changes });
+  }
+
+  if (route === 'git/log' && method === 'GET') {
+    const st = await gitStatic();
+    if (!st.isRepo) return json(res, 200, { ok: true, isRepo: false, commits: [], hasMore: false });
+    const skip = Math.max(0, parseInt(url.searchParams.get('skip'), 10) || 0);
+    const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 30));
+    const args = ['log', '--skip=' + skip, '-n', String(limit + 1), '--pretty=format:%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1e'];
+    if (st.prefix) args.push('--', st.prefix);
+    const r = await gitExec(args);
+    const recs = (r.stdout || '').split('\x1e').map((s) => s.replace(/^\n+/, '').trim()).filter(Boolean);
+    const commits = recs.slice(0, limit).map((rec) => {
+      const f = rec.split('\x1f');
+      return { hash: f[0] || '', short: f[1] || '', author: f[2] || '', date: f[3] || '', subject: f[4] || '' };
+    });
+    return json(res, 200, { ok: true, isRepo: true, commits, hasMore: recs.length > limit, skip, limit });
+  }
+
+  if (route === 'git/commit' && method === 'GET') {
+    const st = await gitStatic();
+    const hash = url.searchParams.get('hash') || '';
+    if (!st.isRepo) return json(res, 200, { ok: true, files: [] });
+    if (!/^[0-9a-fA-F]{4,40}$/.test(hash)) return fail(res, 400, 'BAD_REV', '无效的提交哈希');
+    const r = await gitExec(['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', hash]);
+    const files = [];
+    for (const line of (r.stdout || '').split('\n')) {
+      if (!line.trim()) continue;
+      const f = line.split('\t');
+      const letter = (f[0] || '').charAt(0);
+      let p = (f[1] || '').replace(/\\/g, '/');
+      if (letter === 'R' || letter === 'C') p = (f[2] || p).replace(/\\/g, '/');
+      if (st.prefix) {
+        if (!p.startsWith(st.prefix + '/')) continue;
+        p = p.slice(st.prefix.length + 1);
+      }
+      const status = letter === 'A' ? 'added' : letter === 'D' ? 'deleted' : letter === 'R' ? 'renamed' : 'modified';
+      files.push({ path: p, status });
+    }
+    return json(res, 200, { ok: true, files });
+  }
+
+  if (route === 'git/show' && method === 'GET') {
+    const st = await gitStatic();
+    const rel = (url.searchParams.get('path') || '').replace(/\\/g, '/');
+    const rev = url.searchParams.get('rev') || 'HEAD';
+    if (!st.isRepo) return json(res, 200, { ok: true, exists: false, content: '' });
+    if (!rel || rel.split('/').some((s) => s === '..' || s === '')) return fail(res, 400, 'BAD_PATH', '路径无效');
+    if (!/^[A-Za-z0-9_./^~:-]+$/.test(rev) || rev.startsWith('-')) return fail(res, 400, 'BAD_REV', '无效的版本引用');
+    const repoPath = (st.prefix ? st.prefix + '/' : '') + rel;
+    const r = await gitRaw(['show', rev + ':' + repoPath]);
+    if (r.exitCode !== 0) return json(res, 200, { ok: true, exists: false, content: '', rev });
+    const enc = detectTextEncoding(r.bytes.subarray(0, Math.min(r.bytes.length, 8192)));
+    if (!enc) return json(res, 200, { ok: true, exists: true, binary: true, content: '', size: r.bytes.length, rev });
+    return json(res, 200, { ok: true, exists: true, content: decodeBytes(r.bytes, enc), encoding: enc, size: r.bytes.length, rev });
   }
 
   if (route === 'file' && method === 'GET') {
@@ -1113,13 +1757,13 @@ public static class Fgp {
      text/page 参数 offset = 字符偏移（大文本）；hex 模式 offset = 字节偏移。 */
   const READ_FULL_LIMIT = 2 * 1024 * 1024;  // ≤2MB 文本全量打开（可编辑）
   const READ_PAGE_CHARS = 4096;             // 大文本每页字符数
-  const HEX_PAGE_BYTES = 2048;              // HEX 每页字节数 = 4096 个十六进制字符
+  const HEX_PAGE_BYTES = 4096;              // HEX 每页字节数（每行 32 字节 × 128 行）
   const HEX_LINE_BYTES = 32;                // 每行 32 字节 = 64 个十六进制字符
   const READ_TEXT_MAX = 64 * 1024 * 1024;   // 分页模式支持的最大文本
 
   if (route === 'read' && method === 'GET') {
     const rel = url.searchParams.get('path') || '';
-    const abs = resolveInWorkspace(rel);
+    const abs = resolveEntry(rel, absFlag(url.searchParams.get('abs')));
     if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
     let st;
     try { st = await fs.stat(abs); } catch { return fail(res, 404, 'NOT_FOUND', '文件不存在'); }
@@ -1127,35 +1771,28 @@ public static class Fgp {
     const fd = await fs.open(abs, 'r').catch(() => null);
     if (!fd) return fail(res, 500, 'IO', '打开文件失败');
     try {
-      // 文本/二进制判定：前 8KB 无 NUL 且能按严格 UTF-8 解码（stream 模式避免头部边界截断误判）
+      // 文本/二进制判定（与 Rust 版同一口径）：UTF-8/BOM、UTF-16(BOM)、GBK、Latin-1 兜底；都不成立 → 二进制
       const headLen = Math.min(st.size, 8192);
       const head = Buffer.alloc(headLen);
       if (headLen > 0) await fd.read(head, 0, headLen, 0);
-      let isText = !head.includes(0);
-      if (isText && headLen > 0) {
-        try { new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true }); } catch { isText = false; }
+      const enc = detectTextEncoding(head);
+
+      if (enc && st.size <= READ_FULL_LIMIT) {
+        const bytes = await fs.readFile(abs);
+        const content = decodeBytes(bytes, enc);
+        return json(res, 200, { ok: true, mode: 'full', content, size: st.size, mtime: st.mtime.toISOString(), encoding: enc });
       }
 
-      if (isText && st.size <= READ_FULL_LIMIT) {
-        const content = await fs.readFile(abs, 'utf8');
-        return json(res, 200, { ok: true, mode: 'full', content, size: st.size, mtime: st.mtime.toISOString() });
-      }
-
-      if (isText) {
+      if (enc) {
         if (st.size > READ_TEXT_MAX) return fail(res, 400, 'TOO_LARGE', '文本文件超过 64MB，无法分页显示');
-        const total = await fs.readFile(abs, 'utf8');
+        // 大文本：流式分块索引 + 按页定点读取（每页 4096 字符，不整文件载入）
+        const idx = await getTextIndex(abs, st, enc, fd);
         let charStart = Math.floor(Number(url.searchParams.get('offset')) || 0);
-        charStart = Math.max(0, Math.min(charStart, total.length));
-        const byteStart = Buffer.byteLength(total.slice(0, charStart), 'utf8');
-        const chunkLen = Math.max(0, Math.min(17000, st.size - byteStart));
-        const buf = Buffer.alloc(chunkLen);
-        if (chunkLen > 0) await fd.read(buf, 0, chunkLen, byteStart);
-        let decoded = new TextDecoder('utf-8').decode(buf); // 尾部被截断的多字节字符会显示为 U+FFFD
-        if (chunkLen > 0 && byteStart + chunkLen < st.size) decoded = decoded.replace(/\uFFFD+$/, '');
-        const content = decoded.slice(0, READ_PAGE_CHARS);
+        charStart = Math.max(0, Math.min(charStart, idx.totalChars));
+        const content = await readTextPage(fd, st.size, enc, idx, charStart, READ_PAGE_CHARS);
         return json(res, 200, {
           ok: true, mode: 'text-page', content, size: st.size,
-          charStart, totalChars: total.length, pageChars: READ_PAGE_CHARS,
+          charStart, totalChars: idx.totalChars, pageChars: READ_PAGE_CHARS, encoding: enc,
         });
       }
 
@@ -1186,21 +1823,64 @@ public static class Fgp {
     }
   }
 
+  // 图片原始字节：供前端图片查看器 fetch 后转 Blob 渲染（仍要求 X-Studio 头）
+  if (route === 'raw' && method === 'GET') {
+    const rel = url.searchParams.get('path') || '';
+    const abs = resolveEntry(rel, absFlag(url.searchParams.get('abs')));
+    if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
+    const mime = IMG_MIME[path.extname(abs).toLowerCase()];
+    if (!mime) return fail(res, 400, 'BAD_EXT', '仅支持读取图片文件（jpg/png/bmp/gif/webp/svg/ico）');
+    let st;
+    try { st = await fs.stat(abs); } catch { return fail(res, 404, 'NOT_FOUND', '文件不存在'); }
+    if (st.isDirectory()) return fail(res, 400, 'IS_DIR', '目标是目录');
+    if (st.size > RAW_MAX) return fail(res, 400, 'TOO_LARGE', '图片超过 64MB，无法预览');
+    try {
+      const buf = await fs.readFile(abs);
+      res.writeHead(200, { 'content-type': mime, 'content-length': buf.length, 'cache-control': 'no-store' });
+      return res.end(buf);
+    } catch (e) {
+      return fail(res, 500, 'IO', '读取失败：' + (e.message || e));
+    }
+  }
+
   if (route === 'save' && method === 'POST') {
     const body = await readBody(req);
     const rel = body.path || '';
     const content = typeof body.content === 'string' ? body.content : '';
-    const abs = resolveInWorkspace(rel);
+    const abs = resolveEntry(rel, absFlag(body.abs));
     if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
-    if (!TEXT_EXT.test(abs)) return fail(res, 400, 'BAD_EXT', '该扩展名不在文本白名单内');
+    // 文本白名单只用于「新建」；保存按打开时的编码回写原文件（二进制标签只读，无保存入口）
+    const enc = typeof body.encoding === 'string' && body.encoding ? body.encoding : 'utf8';
     try {
+      const bytes = await encodeBytes(content, enc);
       await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content, 'utf8');
-      log('save', rel + ' (' + content.length + ' 字符)');
-      return json(res, 200, { ok: true, path: rel, size: Buffer.byteLength(content) });
+      await fs.writeFile(abs, bytes);
+      let mtime = '';
+      try { mtime = (await fs.stat(abs)).mtime.toISOString(); } catch { /* ignore */ }
+      log('save', rel + ' (' + content.length + ' 字符 · ' + enc + ')');
+      return json(res, 200, { ok: true, path: rel, size: bytes.length, mtime });
     } catch (e) {
       return fail(res, 500, 'IO', '写入失败：' + (e.message || e));
     }
+  }
+
+  /* 文件变动监视：批量返回打开标签的 mtime/size，前端轮询比对（外部改动自动刷新 / 冲突提示） */
+  if (route === 'mtimes' && method === 'POST') {
+    const body = await readBody(req);
+    const files = Array.isArray(body.files) ? body.files.slice(0, 200) : [];
+    const out = [];
+    for (const f of files) {
+      const rel = typeof f.path === 'string' ? f.path : '';
+      const abs = resolveEntry(rel, absFlag(f.abs));
+      if (!abs) { out.push({ path: rel, exists: false }); continue; }
+      try {
+        const st = await fs.stat(abs);
+        out.push({ path: rel, exists: st.isFile(), mtime: st.mtime.toISOString(), size: st.size });
+      } catch {
+        out.push({ path: rel, exists: false });
+      }
+    }
+    return json(res, 200, { ok: true, files: out });
   }
 
   if (route === 'create' && method === 'POST') {
@@ -1289,23 +1969,32 @@ public static class Fgp {
     return json(res, 200, { ok: true, path: rel, recycled: true });
   }
 
-  // 以文件夹打开：用系统资源管理器（Windows 资源管理器 / Finder / 文件管理器）打开 workspace 内的目录
+  // 以文件夹打开 / 打开所在文件夹：用系统资源管理器打开目录，或定位并选中文件（select=1，Windows）
   if (route === 'open' && method === 'POST') {
     const body = await readBody(req);
     const rel = body.path || '';
-    const abs = resolveInWorkspace(rel);
+    const abs = resolveEntry(rel, absFlag(body.abs));
     if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
-    try {
-      if (!(await fs.stat(abs)).isDirectory()) return fail(res, 400, 'NOT_DIR', '仅支持以文件夹打开目录');
-    } catch {
-      return fail(res, 404, 'NOT_FOUND', '文件夹不存在');
+    const wantSelect = absFlag(body.select);
+    let st = null;
+    try { st = await fs.stat(abs); } catch { /* 文件可能已被删除：定位请求退化为打开父目录 */ }
+    let target = abs;
+    let selectFile = false;
+    if (st && st.isFile()) {
+      if (wantSelect && process.platform === 'win32') selectFile = true;
+      else target = path.dirname(abs); // 非定位请求 / 非 Windows：打开所在目录
+    } else if (!st) {
+      target = path.dirname(abs);
+      try { if (!(await fs.stat(target)).isDirectory()) return fail(res, 404, 'NOT_FOUND', '条目不存在'); }
+      catch { return fail(res, 404, 'NOT_FOUND', '条目不存在'); }
     }
     const opener = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+    const args = selectFile ? ['/select,' + target] : (process.platform === 'darwin' && wantSelect ? ['-R', target] : [target]);
     try {
-      const child = spawn(opener, [abs], { detached: true, stdio: 'ignore', windowsHide: true });
+      const child = spawn(opener, args, { detached: true, stdio: 'ignore', windowsHide: true });
       child.unref();
-      log('open', rel + '（系统资源管理器已唤起）');
-      return json(res, 200, { ok: true, path: rel, opener });
+      log('open', rel + (selectFile ? '（资源管理器已定位选中文件）' : '（系统资源管理器已唤起）'));
+      return json(res, 200, { ok: true, path: rel, opener, selected: selectFile });
     } catch (e) {
       return fail(res, 500, 'IO', '打开失败：' + (e.message || e));
     }
@@ -1513,7 +2202,12 @@ public static class Fgp {
       await ensureShortcutsFile();
       text = await fs.readFile(SHORTCUT_YML, 'utf8').catch(() => null);
     }
-    const shortcuts = text ? parseShortcutsYml(text) : DEFAULT_SHORTCUTS;
+    const shortcuts = text ? parseShortcutsYml(text) : DEFAULT_SHORTCUTS.map((x) => ({ ...x }));
+    // 旧版配置文件里没有的新快捷键（升级新增）自动补到列表尾部；已有条目保留用户手改的描述
+    const have = new Set(shortcuts.map((s) => s.action));
+    for (const d of DEFAULT_SHORTCUTS) {
+      if (!have.has(d.action)) shortcuts.push({ ...d });
+    }
     return json(res, 200, { ok: true, shortcuts, count: shortcuts.length, configPath: 'config/keyshortcut.yml' });
   }
 
@@ -1537,7 +2231,7 @@ public static class Fgp {
     const body = await readBody(req);
     const rel = body.path || '';
     const rtName = body.runtime || '';
-    const abs = resolveInWorkspace(rel);
+    const abs = resolveEntry(rel, absFlag(body.abs));
     if (!abs) return fail(res, 400, 'BAD_PATH', '路径不在 workspace 内');
     if (!TEXT_EXT.test(abs)) return fail(res, 400, 'BAD_EXT', '仅支持运行文本类代码文件');
     try {
@@ -1693,11 +2387,45 @@ public static class Fgp {
 
   if (route === 'shutdown' && method === 'POST') {
     json(res, 200, { ok: true, note: '服务即将停止' });
+    stopSnipHelper();
     setTimeout(() => process.exit(0), 120);
     return;
   }
 
+  // 扩展自定义服务端路由（entry.server 注册；本期无使用者，向前兼容）
+  for (const r of extServerRoutes) {
+    if (route === String(r.path).replace(/^\//, '') && method === r.method) {
+      return r.handle(req, res, url);
+    }
+  }
+
   return fail(res, 404, 'NOT_FOUND', '未知接口');
+}
+
+/* ---------------- 截图助手（studio.exe --snip）：为 node 版提供 Ctrl+F1 全局截图 ---------------- */
+
+/** 启动时拉起截图助手；根目录无 studio.exe 则降级（截图不可用，其余功能不受影响）。 */
+async function startSnipHelper() {
+  const exe = path.join(ROOT, 'studio.exe');
+  try { await fs.access(exe); } catch {
+    log('screencut', '截图助手未启动：根目录缺少 studio.exe（Ctrl+F1 截图不可用；exe 版服务不受影响）');
+    return;
+  }
+  // 已有助手（如上次服务退出未清理）→ 直接复用
+  try {
+    const r = await fetch('http://127.0.0.1:' + SNIP_PORT + '/status', { headers: { 'X-Studio': '1' }, signal: AbortSignal.timeout(1200) });
+    if (r.ok) { log('screencut', '复用已在运行的截图助手（端口 ' + SNIP_PORT + '）'); return; }
+  } catch { /* 未运行 */ }
+  snipChild = spawn(exe, ['--snip', '--snip-port', String(SNIP_PORT), '--parent-pid', String(process.pid)], { windowsHide: true, stdio: 'ignore' });
+  snipChild.on('exit', (code) => { snipChild = null; log('screencut', '截图助手退出（code ' + code + '）'); });
+  log('screencut', '已拉起截图助手 studio.exe --snip（Ctrl+F1 全局截图，配置见 config/screencut.yml）');
+}
+
+function stopSnipHelper() {
+  if (snipChild && snipChild.pid) {
+    try { spawn('taskkill', ['/pid', String(snipChild.pid), '/T', '/F'], { windowsHide: true }); } catch { /* ignore */ }
+    snipChild = null;
+  }
 }
 
 /* ---------------- 服务入口 ---------------- */
@@ -1707,6 +2435,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || HOST}`);
     const pathname = decodeURIComponent(url.pathname);
     if (pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    if (pathname === '/ext' || pathname.startsWith('/ext/')) return await serveExtension(req, res, pathname);
     return await serveStatic(req, res, pathname);
   } catch (e) {
     if (!res.headersSent) fail(res, 500, 'INTERNAL', String(e && e.message ? e.message : e));
@@ -1723,10 +2452,16 @@ server.listen(PORT, HOST, () => {
   console.log('');
   // 启动时应用 config/workspace.yml 里的当前工作区
   applyWorkspaceAtBoot().catch((e) => log('workspace-err', String(e && e.message ? e.message : e)));
+  // 扫描 extensions/ 与启用清单（扩展静态资源经 /ext/，能力接管见前端宿主）
+  loadExtensions().then(() => {
+    for (const x of extList) if (x.enabled) attachExtServer(x);
+  }).catch((e) => log('extensions-err', String(e && e.message ? e.message : e)));
   // 启动时按 PATH 扫描本机运行环境，结果写入 config/runtime.yml
   scanRuntimes().catch((e) => log('runtime-scan-err', String(e && e.message ? e.message : e)));
   // 启动时确保快捷键列表存在
   ensureShortcutsFile().catch((e) => log('shortcuts-yml-err', String(e && e.message ? e.message : e)));
+  // 启动时拉起截图助手（studio.exe --snip，提供 Ctrl+F1 全局截图）
+  startSnipHelper().catch((e) => log('screencut-err', String(e && e.message ? e.message : e)));
   // 首次启动生成 LLM 配置与会话目录（对话视图用）
   (async () => {
     const cfg = await loadLlmCfg();
