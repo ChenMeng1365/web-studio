@@ -1098,6 +1098,8 @@ async function serveStatic(req, res, pathname) {
 
 const EXT_ROOT = path.join(ROOT, 'extensions');
 const EXT_YML = path.join(CONFIG_DIR, 'extensions.yml');
+const EXT_DATA_DIR = path.join(CONFIG_DIR, 'ext-data');   // 工具型扩展的持久化状态（每扩展一份 JSON）
+const EXT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const EXT_MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.properties': 'text/plain; charset=utf-8',
@@ -1129,6 +1131,39 @@ async function serveExtension(req, res, pathname) {
   const ext2 = path.extname(abs).toLowerCase();
   res.writeHead(200, {
     'content-type': EXT_MIME[ext2] || 'application/octet-stream',
+    'content-length': buf.length,
+    'cache-control': 'no-store',
+  });
+  if (req.method === 'HEAD') res.end(); else res.end(buf);
+}
+
+/* --- 本地素材包（卡图等）：config/ext-art/<id>/… ---
+   本机自用、不随仓库与发布包分发（已 gitignore）；只放行图片扩展名，
+   缺图返回 404，由应用侧兜底占位，功能不受影响。 */
+const EXT_ART_DIR = path.join(CONFIG_DIR, 'ext-art');
+const ART_MIME = {
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+};
+
+async function serveExtArt(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, 'METHOD', '仅支持 GET');
+  const rest = pathname.slice('/ext-art/'.length);
+  const slash = rest.indexOf('/');
+  const id = slash < 0 ? '' : rest.slice(0, slash);
+  const rel = slash < 0 ? '' : rest.slice(slash + 1);
+  if (!EXT_ID_RE.test(id) || !rel || rel.split('/').some((s) => !s || s.startsWith('.'))) {
+    return fail(res, 404, 'NOT_FOUND', '本地素材不存在');
+  }
+  const mime = ART_MIME[path.extname(rel).toLowerCase()];
+  if (!mime) return fail(res, 403, 'FORBIDDEN', '本地素材目录只放行图片');
+  const root = path.join(EXT_ART_DIR, id);
+  const abs = path.normalize(path.join(root, rel));
+  if (!abs.startsWith(root + path.sep)) return fail(res, 403, 'FORBIDDEN', '越界路径');
+  let buf;
+  try { buf = await fs.readFile(abs); } catch { return fail(res, 404, 'NOT_FOUND', '本地素材未安装'); }
+  res.writeHead(200, {
+    'content-type': mime,
     'content-length': buf.length,
     'cache-control': 'no-store',
   });
@@ -1179,7 +1214,7 @@ function extEngineOk(spec) {
 let extList = [];         // [{id,name,version,description,engine,entry,claims,contributes,enabled,reason}]
 const extServerRoutes = []; // {path, method, handle(req,res,params)} 由 entry.server 注册
 
-async function loadExtensions() {
+async function loadExtensions(quiet) {
   const enabled = await loadExtEnabled();
   const found = [];
   let dirs = [];
@@ -1204,13 +1239,14 @@ async function loadExtensions() {
   }
   extList = found;
   const off = found.filter((x) => !x.enabled);
-  log('extensions', found.length + ' 个扩展发现，启用 ' + (found.length - off.length) + ' 个' + (off.length ? '（停用：' + off.map((x) => x.id).join(', ') + '）' : ''));
+  if (!quiet) log('extensions', found.length + ' 个扩展发现，启用 ' + (found.length - off.length) + ' 个' + (off.length ? '（停用：' + off.map((x) => x.id).join(', ') + '）' : ''));
 }
 
 /** Node 版扩展服务端入口加载（本期无使用者；为 image-edit 类重扩展预留）。 */
+const extServerAttached = new Set();   // 每个 id 只挂载一次（清单重扫不会重复注册路由）
 async function attachExtServer(x) {
-  if (!x.entry.server || x._serverTried) return;
-  x._serverTried = true;
+  if (!x.entry.server || extServerAttached.has(x.id)) return;
+  extServerAttached.add(x.id);
   try {
     const mod = await import('file://' + path.join(EXT_ROOT, x.id, x.entry.server).replace(/\\/g, '/'));
     if (typeof mod.register === 'function') {
@@ -1242,6 +1278,9 @@ async function handleApi(req, res, url) {
   /* ---------- 扩展清单（发现/启停；node 版与 studio.exe 同语义） ---------- */
 
   if (route === 'extensions' && method === 'GET') {
+    // 目录即安装：每次拉清单都重扫 extensions/（与 studio.exe 同语义），改 manifest / 增删目录无需重启
+    await loadExtensions(true);
+    for (const x of extList) if (x.enabled) attachExtServer(x);
     return json(res, 200, { ok: true, dir: 'extensions', config: 'config/extensions.yml', extensions: extList });
   }
 
@@ -1259,6 +1298,39 @@ async function handleApi(req, res, url) {
     await saveExtEnabled(enabled);
     log('extensions', (on ? '启用' : '停用') + ' ' + id);
     return json(res, 200, { ok: true, dir: 'extensions', config: 'config/extensions.yml', extensions: extList });
+  }
+
+  /* ---------- 扩展数据：工具型扩展的持久化状态 ----------
+     落盘 config/ext-data/<id>.json（键值均为字符串，与 localStorage 同形），
+     跨端口 / 跨浏览器 / 跨工作区都是同一份；扩展页面用 bridge.js 接管 localStorage 读写这里。 */
+
+  if (route === 'ext-data' && method === 'GET') {
+    const id = url.searchParams.get('id') || '';
+    if (!EXT_ID_RE.test(id)) return fail(res, 400, 'BAD_ID', '扩展 id 不合法');
+    if (!extList.some((x) => x.id === id)) return fail(res, 404, 'NO_EXT', '未发现扩展 ' + id);
+    try {
+      const data = JSON.parse(await fs.readFile(path.join(EXT_DATA_DIR, id + '.json'), 'utf8'));
+      return json(res, 200, { ok: true, id, exists: true, data: data && typeof data === 'object' && !Array.isArray(data) ? data : {} });
+    } catch {
+      return json(res, 200, { ok: true, id, exists: false, data: {} });
+    }
+  }
+
+  if (route === 'ext-data' && method === 'POST') {
+    const body = await readBody(req);
+    const id = typeof body.id === 'string' ? body.id : '';
+    if (!EXT_ID_RE.test(id)) return fail(res, 400, 'BAD_ID', '扩展 id 不合法');
+    if (!extList.some((x) => x.id === id)) return fail(res, 404, 'NO_EXT', '未发现扩展 ' + id);
+    const data = body.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return fail(res, 400, 'BAD_DATA', 'data 必须是键值对象');
+    const text = JSON.stringify(data, null, 2);
+    try {
+      await fs.mkdir(EXT_DATA_DIR, { recursive: true });
+      await fs.writeFile(path.join(EXT_DATA_DIR, id + '.json'), text, 'utf8');
+      return json(res, 200, { ok: true, id, size: Buffer.byteLength(text) });
+    } catch (e) {
+      return fail(res, 500, 'IO', '写入失败：' + (e.message || e));
+    }
   }
 
   /* ---------- 单实例协作：界面在线探测 + 待打开文件队列 ---------- */
@@ -2435,7 +2507,8 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || HOST}`);
     const pathname = decodeURIComponent(url.pathname);
     if (pathname.startsWith('/api/')) return await handleApi(req, res, url);
-    if (pathname === '/ext' || pathname.startsWith('/ext/')) return await serveExtension(req, res, pathname);
+    if (pathname.startsWith('/ext-art/')) return await serveExtArt(req, res, pathname);
+  if (pathname === '/ext' || pathname.startsWith('/ext/')) return await serveExtension(req, res, pathname);
     return await serveStatic(req, res, pathname);
   } catch (e) {
     if (!res.headersSent) fail(res, 500, 'INTERNAL', String(e && e.message ? e.message : e));

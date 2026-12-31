@@ -1,0 +1,17 @@
+{
+  "id": "solfachord",
+  "name": "音服和弦 · 音乐工作台",
+  "version": "1.0.0",
+  "engine": ">=0.2",
+  "description": "本地音乐工作台：音频播放与频谱、波形切片导出、17 键钢琴、钢琴卷帘编排、唱名与和弦速查。以可停靠工具页面运行，数据落盘 config/ext-data/solfachord.json。",
+  "entry": { "client": "main.js" },
+  "claims": [],
+  "contributes": {
+    "views": [
+      { "id": "main", "title": "音服和弦", "native": "main", "url": "app/index.html?ns=sc." }
+    ],
+    "menus": [
+      { "menu": "menu-view", "after": "layout-30-35-35", "label": "音服和弦 · 音乐工作台", "command": "solfachord.open" }
+    ]
+  }
+}

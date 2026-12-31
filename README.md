@@ -12,8 +12,8 @@ VS Code 风格的本地代码工作台：
 | 界面布局 | 活动栏 / 左侧栏 / 编辑器 / 右侧栏 / 底部面板 / 状态栏；分隔条可拖拽（双击还原），页面可用 ⋯ 菜单在各区域间搬迁，另有两套布局预设（查看菜单） |
 | 文件与工作区 | 文件树懒加载（先加载根目录，展开再逐层拉取，超大项目不一次性载入）、新建 / 重命名 / 删除（进 Windows 回收站）、拖拽移动；多工作区切换，任意本机文件夹均可设为工作区；「打开文件…」（Ctrl+O）可直接打开单个文件——工作区外的文件以独立标签打开，保存直接写回原文件；从资源管理器拖文件进窗口直接打开（工作区内核对后打开原文件，工作区外经浏览器文件句柄保存写回；二进制 / 未知文件交 hex-viewer 扩展按 HEX 分页展示（未装扩展时占位提示），大文本本地流式分页，均只读）；打开的标签与浏览位置按工作区各自记忆（localStorage） |
 | 编辑器 | 多标签、行号、未保存圆点；按文件类型语法高亮（JS / TS / Python / Ruby / Rust / Go / Java / C / C++ / Erlang / Lua / Markdown / HTML / CSS / JSON / YAML / TOML / INI / Shell / SQL 等）；Ctrl+S 保存、Ctrl+K S 全部保存、Ctrl+W 关闭；超大文本流式只读分页（每页 4096 字符，页码 / 偏移跳转）；二进制 / 未知文件在未装 hex-viewer 扩展时以占位卡片提示（装扩展后按 HEX 分页，见「扩展系统」） |
-| 扩展系统 | 0.2.0 起按需功能从主程序剥离到 `extensions/`：左栏活动栏「扩展」页查看与启停（发现 / 已启用·待触发 / 已激活三层状态徽标，「帮助 → 扩展管理…」跳同一页）；目录即安装（删目录即卸载）、`config/extensions.yml` 持久化启停；Node 版与 studio.exe 扫同目录、读同清单，用户视角两版一致；扩展前端代码懒加载（打开对应文件 / 命中菜单时才 import），未启用/缺位时核心回落（SVG 按纯文本编辑、二进制显示占位卡片），主程序功能不受影响 |
-| 内置扩展 | `svg-board`：打开 .svg / .drawio 进入 draw.io 画板编辑（/ext/svg-board/webapp/ 静态托管，离线可用；保存为标准 SVG，内嵌模型可再编辑；附带「新建矢量图」菜单与右键项）；`hex-viewer`：二进制 / 未知文件 HEX 只读分页（每页 4096 字节，行号区显示字节地址，支持 0x 寻址跳转；拖放本地二进制同样处理） |
+| 扩展系统 | 0.2.0 起按需功能从主程序剥离到 `extensions/`：左栏活动栏「扩展」页查看与启停（发现 / 已启用·待触发 / 已激活三层状态徽标，「帮助 → 扩展管理…」跳同一页）；目录即安装（删目录即卸载）、`config/extensions.yml` 持久化启停；Node 版与 studio.exe 扫同目录、读同清单，用户视角两版一致；扩展前端代码懒加载（打开对应文件 / 命中菜单时才 import），未启用/缺位时核心回落（SVG 按纯文本编辑、二进制显示占位卡片），主程序功能不受影响；除「文件认领型」外还支持「工具型扩展」：`contributes.views` 声明一个可停靠页面（同源 iframe 直载完整小应用，默认在主渲染区，可用页头 ⋯ 移到左/右/底部并拖分隔条调大小），其状态经 `/api/ext-data` 落盘 `config/ext-data/<id>.json`，跨端口 / 跨浏览器 / 跨工作区不丢 |
+| 内置扩展 | `svg-board`：打开 .svg / .drawio 进入 draw.io 画板编辑（/ext/svg-board/webapp/ 静态托管，离线可用；保存为标准 SVG，内嵌模型可再编辑；附带「新建矢量图」菜单与右键项）；`hex-viewer`：二进制 / 未知文件 HEX 只读分页（每页 4096 字节，行号区显示字节地址，支持 0x 寻址跳转；拖放本地二进制同样处理）；`solfachord`：音服和弦音乐工作台（播放与频谱 / 波形切片 / 17 键钢琴 / 钢琴卷帘编排 / 唱名和弦速查）；`elfnote`：精灵记帧视频记忆切片器（按「文件名+大小」续播、A-B 切片循环）——后两者为工具型扩展，单文件应用原样内嵌于 `app/`，「查看」菜单或扩展页「打开」即可用 |
 | 搜索 | 按文件名搜索当前工作区（服务端全工作区检索）；Ctrl+F 查找 / Ctrl+H 替换当前文件（左栏搜索面板，逐个定位 / 替换 / 全部替换，再按快捷键返回原面板） |
 | 源代码管理（Git） | 自动识别工作区 Git 仓库（分支 / 远程 / 提交者 / HEAD；工作区为仓库子目录时自动换算路径）；左栏「源代码管理」列出变更（新增绿 / 修改黄 / 删除红）与提交历史（懒加载，点击提交展开变更文件）；目录树按 Git 记录着色，删除文件红色 + 删除线；编辑器行号旁标记行级差异（＋增绿 / ~改黄 / −删红），点击弹「原版本 / 新版本」对比（双按钮切换）；删除文件可打开 HEAD 基线只读视图。均为只读，依赖本机 git 命令 |
 | 截图 | Ctrl+F1 全局热键（服务在线期间，start.cmd 启动即可用）：Snipaste 式冻结全屏 → 拖框选区 → 确认态工具面板「方框 / 圆角框 / 圆框 / 直线 / 虚线 / 波浪线 / 单向·双向箭头 / 打码 / 文本 / 符号」（撤销 / 清空，Ctrl+Z 撤销），颜色 / 线宽 / 打码块大小 / 字号可调，文本支持中文输入法与任意 Unicode 字符 → 操作条「另存为… / 复制到剪贴板 / 取消」（Enter=复制，S=另存）；标注随截图一并保存，缓存位图始终写 `.temp/screencut/last.bmp`，行为可按 `config/screencut.yml` 调整；exe 内置，node 版自动拉起 `studio.exe --snip` 截图助手 |
@@ -83,10 +83,28 @@ stop.cmd     :: 停止本地服务
 | `keyshortcut.yml` | 快捷键列表（帮助菜单展示，可改描述） | 服务首次启动时生成；速查参考见随仓库追踪的 `keyshortcut.template.yml` |
 | `gbk-table.json` | 终端 Unicode→GBK 码表（向 cmd / powershell 写入中文命令） | 随仓库提供 |
 | `sessions/` | LLM 会话数据与终端会话恢复 | 运行时生成 |
+| `ext-data/` | 工具型扩展的持久化状态（每扩展一份 JSON） | 扩展页面经 `/api/ext-data` 读写；可直接备份 / 拷走 |
 
-本机配置（`runtime.yml` / `workspace.yml` / `llm.yml` / `screencut.yml` / `extensions.yml` / `keyshortcut.yml` / `sessions/` / `studio.log`）
+本机配置（`runtime.yml` / `workspace.yml` / `llm.yml` / `screencut.yml` / `extensions.yml` / `keyshortcut.yml` / `sessions/` / `ext-data/` / `studio.log`）
 均已在 `.gitignore` 中忽略，不随仓库提交；仓库只跟踪对应的 `*.template.yml` 模板，
 因此 `llm.yml` 中填入的真实 API Key 不会被提交。
+
+## 本地素材包（卡图等，不随仓库与发布包分发）
+
+工具型扩展可用「本地自备素材」渲染装饰图，素材不进仓库、不进发布包：
+
+- 位置：`config/ext-art/<扩展id>/<键名>.jpg`（也支持 png / webp / gif / svg / bmp / ico），整个目录已 gitignore；
+- 访问：应用页面内用 `/ext-art/<扩展id>/<键名>.jpg`（Node 版与 studio.exe 同一目录、同一口径）；
+- 缺图兜底：素材未安装时接口返回 404，应用侧换成自绘占位图并在 title 标注「卡图包未安装」，功能不受影响；
+- 单独双击应用 html（`file://`）打开时，改读同目录 `art/<键名>.jpg`，同样缺图兜底。
+
+`solfachord` 键名：`do re mi fa sol la si doo boss`；`elfnote` 键名：`JunePride PowerPatron Lucina Strelitzia Regina Tinia Fortuna`。
+
+素材版权自行负责：两个应用的主题卡图取自 Konami《游戏王》官方卡片切图，只适合本机个人欣赏使用。
+Konami 现行《遊戯王カードゲーム 動画投稿ガイドライン》仅开放游玩视频/截图与指定 logo，未开放卡图素材再分发，
+因此本仓库不含任何卡图文件，公开发布时也不要把 `config/ext-art/` 打进包里。
+权益依据、私自补图步骤与自查命令见 [config/ext-art/README.md](config/ext-art/README.md)
+（该说明随仓库追踪，图片子目录不追踪）。
 
 ## 安全边界
 
@@ -94,6 +112,7 @@ stop.cmd     :: 停止本地服务
 - 文件树、新建 / 重命名 / 删除等操作限定在当前工作区内，路径越界一律拒绝；
 - 「打开文件…」（Ctrl+O）选中的工作区外文件，仅允许读取 / 保存该文件自身（请求附带 abs 标志），不能借此新建、重命名或删除外部文件；双击文件打开（studio.exe 命令行）走同样的通道与约束；
 - `/api` 请求必须携带 `X-Studio: 1` 头，跨站请求无法伪造；
+- `/ext/` 与 `/ext-art/` 静态托管拒隐藏段与路径越界，`/ext-art/` 另只放行图片扩展名；
 - 保存与新建限制文本类扩展名，禁止直接写二进制；
 - 删除走 Windows 回收站（`Microsoft.VisualBasic SendToRecycleBin`），不直接抹盘。
 
@@ -106,7 +125,9 @@ web-studio/
 ├─ extensions/            # 扩展目录（0.2.0 起，目录即安装 / 增删即装卸；随 git 追踪，发布包可按需裁剪）
 │  ├─ _template/          # 扩展开发模板（manifest 字段 / 宿主契约，见其 README.md）
 │  ├─ svg-board/          # 矢量画板扩展：main.js 入口 + style.css + webapp/（原 drawio/ 整体迁入）
-│  └─ hex-viewer/         # 二进制 HEX 只读分页扩展
+│  ├─ hex-viewer/         # 二进制 HEX 只读分页扩展
+│  ├─ solfachord/         # 工具型扩展：音服和弦音乐工作台（app/ 单文件应用 + 存储桥）
+│  └─ elfnote/            # 工具型扩展：精灵记帧视频记忆切片器（同上）
 ├─ studio-rs/             # Rust 版 studio.exe 源码（cargo build --release；target/ 已 gitignore）
 ├─ workspace/             # 默认工作区（示例代码与欢迎页）
 ├─ config/                # 配置与运行时数据（见上表；仓库只跟踪 *.template.yml 模板）

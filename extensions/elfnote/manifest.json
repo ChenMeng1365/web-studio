@@ -1,0 +1,17 @@
+{
+  "id": "elfnote",
+  "name": "精灵记帧 · 视频记忆切片",
+  "version": "1.0.0",
+  "engine": ">=0.2",
+  "description": "本地视频记忆播放器：按「文件名+大小」记住上次播放位置，A-B 切片循环、倍速与浮窗停靠。以可停靠工具页面运行，数据落盘 config/ext-data/elfnote.json。",
+  "entry": { "client": "main.js" },
+  "claims": [],
+  "contributes": {
+    "views": [
+      { "id": "main", "title": "精灵记帧", "native": "main", "url": "app/index.html?ns=elfnote." }
+    ],
+    "menus": [
+      { "menu": "menu-view", "after": "layout-30-35-35", "label": "精灵记帧 · 视频记忆切片", "command": "elfnote.open" }
+    ]
+  }
+}

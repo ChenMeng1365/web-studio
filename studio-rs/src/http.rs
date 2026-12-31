@@ -40,6 +40,7 @@ pub fn build_router(app: Arc<App>) -> Router {
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
         .route("/ext/{*rest}", get(ext_asset))
+        .route("/ext-art/{*rest}", get(ext_art_asset))
         .fallback(any(not_found))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .with_state(app)
@@ -139,6 +140,83 @@ fn serve_ext_path(app: &App, rel: &str) -> Response {
                 .into_response()
         }
         Err(_) => json_response(404, serde_json::json!({"ok": false, "code": "NOT_FOUND", "message": format!("扩展资源不存在（请确认 extensions/{}/ 目录已就位）", id)})),
+    }
+}
+
+/* ---------------- 本地素材包（卡图等）：config/ext-art/<id>/ ----------------
+   本机自用、不随仓库与发布包分发（已 gitignore）；只放行图片扩展名，
+   缺图返回 404，由应用侧兜底占位，功能不受影响。与 node 版同一目录同一口径。 */
+
+fn art_mime(ext: &str) -> Option<&'static str> {
+    match ext {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+async fn ext_art_asset(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(rest): axum::extract::Path<String>,
+) -> Response {
+    let nf = || {
+        json_response(
+            404,
+            serde_json::json!({"ok": false, "code": "NOT_FOUND", "message": "本地素材未安装"}),
+        )
+    };
+    let rel = rest.trim_start_matches('/');
+    let (id, path) = match rel.find('/') {
+        Some(i) => (&rel[..i], &rel[i + 1..]),
+        None => return nf(),
+    };
+    if id.is_empty()
+        || id.len() > 64
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return nf();
+    }
+    if path.is_empty() || path.split('/').any(|s| s.is_empty() || s.starts_with('.') || s == "..") {
+        return nf();
+    }
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mime = match art_mime(&ext) {
+        Some(m) => m,
+        None => {
+            return json_response(
+                403,
+                serde_json::json!({"ok": false, "code": "FORBIDDEN", "message": "本地素材目录只放行图片"}),
+            )
+        }
+    };
+    let root = app.cfg_dir().join("ext-art").join(id);
+    let abs = util::normalize_abs(&root.join(path));
+    if !util::path_starts_with(&abs, &root) {
+        return json_response(
+            403,
+            serde_json::json!({"ok": false, "code": "FORBIDDEN", "message": "越界路径"}),
+        );
+    }
+    match std::fs::read(&abs) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime.to_string()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => nf(),
     }
 }
 

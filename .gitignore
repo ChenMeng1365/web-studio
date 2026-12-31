@@ -6,6 +6,9 @@ config/llm.yml
 config/screencut.yml
 config/extensions.yml
 config/keyshortcut.yml
+config/ext-data/
+config/ext-art/*
+!config/ext-art/README.md
 config/studio.log
 
 # 本地测试用桌面版（cargo build --release 后复制到根目录；正式发布走 Release 附件）

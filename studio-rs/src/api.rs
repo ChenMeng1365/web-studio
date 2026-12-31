@@ -177,6 +177,55 @@ fn dispatch(
         return Ok(json!({"ok": true, "dir": "extensions", "config": "config/extensions.yml", "extensions": list}));
     }
 
+    /* ---------- 扩展数据：工具型扩展的持久化状态 ----------
+       落盘 config/ext-data/<id>.json（键值均为字符串，与 localStorage 同形），
+       与 node 版同一目录同一格式；跨端口 / 跨浏览器 / 跨工作区都是同一份。 */
+
+    if route == "ext-data" && method == "GET" {
+        let id = qs("id");
+        if !ext_data_id_ok(&id) {
+            return Err(err(400, "BAD_ID", "扩展 id 不合法"));
+        }
+        if !ext_known_id(app, &id) {
+            return Err(err(404, "NO_EXT", format!("未发现扩展 {}", id)));
+        }
+        let file = app.cfg_dir().join("ext-data").join(format!("{}.json", id));
+        let data = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .filter(|v| v.is_object());
+        return Ok(match data {
+            Some(d) => json!({"ok": true, "id": id, "exists": true, "data": d}),
+            None => json!({"ok": true, "id": id, "exists": false, "data": {}}),
+        });
+    }
+
+    if route == "ext-data" && method == "POST" {
+        let id = bs("id");
+        if !ext_data_id_ok(&id) {
+            return Err(err(400, "BAD_ID", "扩展 id 不合法"));
+        }
+        if !ext_known_id(app, &id) {
+            return Err(err(404, "NO_EXT", format!("未发现扩展 {}", id)));
+        }
+        let data = body.get("data").cloned().unwrap_or(json!(null));
+        if !data.is_object() {
+            return Err(err(400, "BAD_DATA", "data 必须是键值对象"));
+        }
+        let text = serde_json::to_string_pretty(&data).unwrap_or_else(|_| "{}".into());
+        if text.len() > 4 * 1024 * 1024 {
+            return Err(err(413, "TOO_LARGE", "扩展数据超过 4MB 上限"));
+        }
+        let dir = app.cfg_dir().join("ext-data");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return Err(err(500, "IO", "创建 config/ext-data 失败"));
+        }
+        if let Err(e) = std::fs::write(dir.join(format!("{}.json", id)), &text) {
+            return Err(err(500, "IO", format!("写入失败：{}", e)));
+        }
+        return Ok(json!({"ok": true, "id": id, "size": text.len()}));
+    }
+
     /* ---------- 单实例协作：界面在线探测 + 待打开文件队列 ---------- */
 
     // 界面专属心跳（前端每 5s POST 一次）：与 ping 分离，避免 exe 启动探测误点亮在线状态。
@@ -1436,6 +1485,13 @@ fn ext_manifest(app: &App, id: &str) -> Option<Value> {
 
 fn ext_known_id(app: &App, id: &str) -> bool {
     ext_manifest(app, id).is_some()
+}
+
+/// 扩展数据文件名安全：仅字母数字下划线连字符，杜绝越界写盘。
+fn ext_data_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// 扫描 extensions/ 生成前端清单（GET /api/extensions 的 extensions 字段）。

@@ -1116,6 +1116,12 @@
         refreshGit() { loadGitStatus(false); },
         openClaim(payload) { return Ext.claim(payload); },
         openClaimText(path, abs) { return openFile(path, { abs: !!abs, forceText: true }); },
+        openView(viewId) {
+          const pid = extPageId(id, viewId || 'main');
+          if (!PAGES[pid]) { toast('扩展 ' + id + ' 未声明页面 ' + (viewId || 'main')); return false; }
+          ensurePageVisible(pid);
+          return true;
+        },
         afterExtRelease(t) { activateTab(t.path); renderTabs(); },
         setActiveDir(p) { state.active = p ? p + '/' : p; },
         activeDirForCreate() { return activeDirForCreate(); },
@@ -1148,6 +1154,70 @@
     }
   }
 
+  /** 扩展贡献的可停靠页面（contributes.views）：与核心页面共用停靠 / 拖拽调节机制。
+   *  节点即时建（入口随时可见），iframe 首次显示才设 src（不拖累首屏）；停用即摘除。 */
+  function extPageId(extId, viewId) { return 'ext-' + extId + '-' + viewId; }
+
+  function registerExtViews(m) {
+    const views = m.contributes && Array.isArray(m.contributes.views) ? m.contributes.views : [];
+    const saved = loadLs('studio-docks', {});   // 重新启用时回到用户上次摆放的位置
+    for (const v of views) {
+      if (!v || !v.id || !v.url) continue;
+      const pid = extPageId(m.id, String(v.id));
+      if (PAGES[pid]) continue;
+      const label = v.title || m.name || m.id;
+      const node = document.createElement('div');
+      node.className = 'side-view hidden';
+      node.id = 'view-' + pid;
+      const head = document.createElement('div');
+      head.className = 'side-header';
+      const title = document.createElement('span');
+      title.textContent = label;
+      const acts = document.createElement('span');
+      acts.className = 'side-actions';
+      const reload = document.createElement('button');
+      reload.type = 'button';
+      reload.className = 'icon-btn';
+      reload.title = '重新加载此页面';
+      reload.textContent = '↻';
+      const move = document.createElement('button');
+      move.type = 'button';
+      move.className = 'icon-btn';
+      move.title = '移动此页面到其他区域';
+      move.textContent = '⋯';
+      move.setAttribute('data-move-btn', pid);
+      acts.append(reload, move);
+      head.append(title, acts);
+      const host = document.createElement('div');
+      host.className = 'render-host ext-app-host';
+      const frame = document.createElement('iframe');
+      frame.className = 'render-frame';
+      frame.title = label;
+      frame.setAttribute('allow', 'fullscreen; autoplay; clipboard-write');
+      // 同源直载（不加 sandbox）：扩展页面需要 localStorage / Web Audio / 文件选择等完整能力
+      frame.dataset.extSrc = '/ext/' + m.id + '/' + String(v.url).replace(/^\/+/, '');
+      host.appendChild(frame);
+      node.append(head, host);
+      $('right-host').appendChild(node);      // 先落右栏，renderDocks 按 dock 状态归位
+      PAGES[pid] = { title: label, node: node.id, native: ZONES.includes(v.native) ? v.native : 'right', ext: m.id };
+      state.dock[pid] = PAGES[pid].native;
+      reload.addEventListener('click', () => { frame.setAttribute('src', frame.dataset.extSrc); });
+    }
+  }
+
+  /** 停用 / 卸载扩展：摘掉它贡献的页面与停靠状态。 */
+  function unregisterExtViews(extId) {
+    for (const pid of Object.keys(PAGES)) {
+      if (PAGES[pid].ext !== extId) continue;
+      const node = pageNode(pid);
+      if (node) node.remove();
+      delete PAGES[pid];
+      delete state.dock[pid];
+      ZONES.forEach((z) => { if (state.zoneActive[z] === pid) state.zoneActive[z] = ''; });
+      if (state.zoneActive.tabsHostInner === pid) state.zoneActive.tabsHostInner = '';
+    }
+  }
+
   /** 拉清单 + 布置静态 UI 贡献 + 渲染左栏「扩展」页（菜单项：未加载扩展代码即可显示，点击时才激活）。 */
   async function extInit(force) {
     if (Ext.loaded && !force) return Ext.list;
@@ -1155,7 +1225,11 @@
       const data = await api('extensions');
       Ext.list = Array.isArray(data && data.extensions) ? data.extensions : [];
     } catch { Ext.list = []; }
-    for (const m of Ext.list) mountExtMenus(m);
+    for (const m of Ext.list) {
+      mountExtMenus(m);
+      if (m.enabled) registerExtViews(m); else unregisterExtViews(m.id);
+    }
+    if (Object.keys(state.dock).length) renderDocks();   // 首次启动时 initDocks 尚未跑，交给后续统一重排
     const rf = $('ext-refresh-btn');
     if (rf && !rf.dataset.bound) {
       rf.dataset.bound = '1';
@@ -1223,7 +1297,7 @@
 
   /* ---------------- 左栏「扩展」页：发现 / 启停 / 激活三层状态 ---------------- */
 
-  /** claims → 用户能看懂的能力描述。 */
+  /** claims / views → 用户能看懂的能力描述。 */
   function extClaimsText(m) {
     const map = {
       'svg-file': '.svg 画板编辑',
@@ -1232,6 +1306,8 @@
       'bin-local': '拖入的二进制文件',
     };
     const out = (m.claims || []).map((c) => map[c] || c);
+    const views = m.contributes && Array.isArray(m.contributes.views) ? m.contributes.views : [];
+    if (views.length) out.push('工具页面：' + views.map((v) => v.title || v.id).join('、') + '（可停靠）');
     return out.length ? out.join(' · ') : '无文件认领（仅命令/菜单贡献）';
   }
 
@@ -1282,9 +1358,21 @@
       desc.textContent = m.description || '';
       const claims = document.createElement('div');
       claims.className = 'ext-claims';
-      claims.innerHTML = '接管：<b>' + extClaimsText(m) + '</b>';
+      const hasClaims = Array.isArray(m.claims) && m.claims.length > 0;
+      claims.innerHTML = (hasClaims ? '接管：' : '') + '<b>' + extClaimsText(m) + '</b>';
       const acts = document.createElement('div');
       acts.className = 'ext-actions';
+      const views = m.contributes && Array.isArray(m.contributes.views) ? m.contributes.views : [];
+      if (m.enabled && views.length) {
+        const pid = extPageId(m.id, String(views[0].id));
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'diff-btn';
+        open.textContent = '打开';
+        open.title = '打开「' + (views[0].title || m.name || m.id) + '」（页面可用 ⋯ 移到其他区域、拖分隔条调大小）';
+        open.addEventListener('click', () => { ensurePageVisible(pid); });
+        acts.append(open);
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       // 徽标随启停/激活变化 → 单一渲染函数，重跑即可
@@ -1303,7 +1391,9 @@
           if (data && Array.isArray(data.extensions)) Ext.list = data.extensions;
           const cur = Ext.list.find((x) => x.id === m.id) || m; // Ext.list 已是同对象引用时无需替换
           // 启用：即时补菜单项（认领随时可命中）；停用：刷新页面后菜单项移除，逻辑上已不再认领
-          if (cur.enabled) { mountExtMenus(cur); renderExtView(); return; }
+          if (cur.enabled) { mountExtMenus(cur); registerExtViews(cur); renderDocks(); renderExtView(); return; }
+          unregisterExtViews(m.id);
+          renderDocks();
           toast('已停用 ' + m.id + '（刷新页面后完全生效）');
         } catch (e) { toast('操作失败：' + e.message); }
         btn.disabled = false;
@@ -3678,6 +3768,10 @@
   function ensurePageVisible(pageId) {
     const zone = state.dock[pageId];
     if (!zone) return;
+    // 扩展页面：首次显示才加载 iframe（懒加载）
+    const pn = pageNode(pageId);
+    const fr = pn && pn.querySelector('iframe[data-ext-src]');
+    if (fr && !fr.getAttribute('src')) fr.setAttribute('src', fr.dataset.extSrc);
     if (zone === 'left') {
       showZone('left', true);
       if (PAGES[pageId].native === 'left') state.zoneActive.left = pageId;
